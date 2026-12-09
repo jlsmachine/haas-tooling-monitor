@@ -1,5 +1,12 @@
 import { formatLocalTime } from "./schedule.ts";
-import type { ProductInfo, RunSummary, TrackedJob } from "./types.ts";
+import type {
+	PriceChange,
+	PriceRunSummary,
+	PriceWatchlist,
+	ProductInfo,
+	RunSummary,
+	TrackedJob,
+} from "./types.ts";
 
 export function escapeHtml(input: string): string {
 	return input
@@ -62,6 +69,9 @@ export function renderDashboardHtml(
 	recentFinds: ProductInfo[],
 	timeZone: string,
 	checkHours: string,
+	lastPriceRun: PriceRunSummary | null = null,
+	priceChanges: PriceChange[] = [],
+	watchlist: PriceWatchlist = { skus: [], categories: [], updatedAt: "" },
 ): string {
 	const lastCheckedTime = lastRun ? formatLocalTime(lastRun.timestamp, timeZone) : "Not yet run";
 	const lastStatusLabel = lastRun ? formatStatusLabel(lastRun.status) : "Pending";
@@ -75,6 +85,14 @@ export function renderDashboardHtml(
 
 	const totalTracked = lastRun && lastRun.totalSkus > 0 ? lastRun.totalSkus.toLocaleString("en-US") : "—";
 	const scheduleDisplay = formatScheduleHours(checkHours);
+
+	const priceScanSub = !lastPriceRun
+		? "Daily before 8:00 AM"
+		: lastPriceRun.status === "in_progress"
+			? `Scanning ${lastPriceRun.pagesCompleted ?? 0}/${lastPriceRun.totalPages ?? "?"} pages`
+			: lastPriceRun.status === "initialized"
+				? `Baseline: ${lastPriceRun.scannedSkus.toLocaleString("en-US")} SKUs`
+				: `Last: ${formatLocalTime(lastPriceRun.timestamp, timeZone)}`;
 
 	const jobTimestampToId = new Map<string, string>();
 	for (const job of jobs) {
@@ -92,6 +110,17 @@ export function renderDashboardHtml(
 			formattedTime: formatLocalTime(product.discoveredAt, timeZone),
 			jobId: jobTimestampToId.get(product.discoveredAt) ?? null,
 		})),
+		priceChanges: priceChanges.map((change) => ({
+			...change,
+			formattedTime: formatLocalTime(change.detectedAt, timeZone),
+		})),
+		lastPriceRun: lastPriceRun
+			? {
+					...lastPriceRun,
+					formattedTime: formatLocalTime(lastPriceRun.timestamp, timeZone),
+				}
+			: null,
+		watchlist,
 	};
 
 	// Server-rendered fallback text for non-JS clients / quick curl verification
@@ -797,6 +826,7 @@ export function renderDashboardHtml(
       <div class="links">
         <a href="/api/jobs">Jobs JSON</a>
         <a href="/api/skus">SKUs JSON</a>
+        <a href="/api/price-changes">Prices JSON</a>
         <a href="/api/latest">Latest JSON</a>
         <a href="/feed.xml">Atom Feed</a>
       </div>
@@ -823,6 +853,11 @@ export function renderDashboardHtml(
         <div class="value">${jobs.length.toLocaleString("en-US")}</div>
         <div class="sub">${recentFinds.length.toLocaleString("en-US")} new product(s) logged</div>
       </div>
+      <button id="card-browse-prices" type="button" class="card card-clickable" title="Click to view tracked price changes">
+        <div class="label">Price Changes</div>
+        <div class="value">${priceChanges.length.toLocaleString("en-US")}</div>
+        <div class="sub"><span>${escapeHtml(priceScanSub)}</span><span class="card-cta">View →</span></div>
+      </button>
     </div>
 
     <div class="tabs-bar">
@@ -832,6 +867,9 @@ export function renderDashboardHtml(
         </button>
         <button id="tab-all" class="tab-btn" type="button" role="tab" aria-selected="false">
           All Finds <span class="tab-count">${recentFinds.length}</span>
+        </button>
+        <button id="tab-prices" class="tab-btn" type="button" role="tab" aria-selected="false">
+          Price Changes <span class="tab-count">${priceChanges.length}</span>
         </button>
         <button id="tab-catalog" class="tab-btn" type="button" role="tab" aria-selected="false">
           Catalog SKUs <span class="tab-count">${escapeHtml(totalTracked)}</span>
@@ -885,6 +923,44 @@ export function renderDashboardHtml(
             </tr>
           </thead>
           <tbody id="all-finds-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="view-prices" class="detail-panel hidden">
+      <div id="prices-meta-bar" class="prefix-bar" style="justify-content:space-between;">
+        <div class="filter-pills">
+          <button class="filter-pill active" type="button" data-price-filter="all">All Changes</button>
+          <button class="filter-pill" type="button" data-price-filter="drop">Drops &amp; Sales</button>
+          <button class="filter-pill" type="button" data-price-filter="increase">Increases</button>
+          <button class="filter-pill" type="button" data-price-filter="watched">Watched Only</button>
+        </div>
+        <div id="prices-scan-status" class="muted" style="font-size:12px;"></div>
+      </div>
+      <div class="toolbar">
+        <input id="prices-search" class="search-input" type="search" placeholder="Search price changes by SKU, product name, or category..." />
+        <select id="prices-category" class="cat-select">
+          <option value="">All Categories</option>
+        </select>
+        <div class="toolbar-meta">
+          <span id="prices-match-count"></span>
+          <button id="prices-clear" class="clear-btn hidden" type="button">Clear</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>SKU</th>
+              <th>Product</th>
+              <th>Category</th>
+              <th>Old → New</th>
+              <th>Change</th>
+              <th>Type</th>
+              <th>Detected</th>
+            </tr>
+          </thead>
+          <tbody id="prices-body"></tbody>
         </table>
       </div>
     </section>
@@ -973,6 +1049,9 @@ export function renderDashboardHtml(
       const state = JSON.parse(dataEl.textContent || "{}");
       const allJobs = Array.isArray(state.jobs) ? state.jobs : [];
       const allFinds = Array.isArray(state.allFinds) ? state.allFinds : [];
+      const allPriceChanges = Array.isArray(state.priceChanges) ? state.priceChanges : [];
+      const lastPriceRun = state.lastPriceRun || null;
+      const watchlist = state.watchlist || { skus: [], categories: [] };
 
       let activeTab = "jobs";
       let statusFilter = "all";
@@ -981,15 +1060,27 @@ export function renderDashboardHtml(
       let jobCategory = "";
       let allSearch = "";
       let allCategory = "";
+      let priceFilter = "all";
+      let priceSearch = "";
+      let priceCategory = "";
 
       const tabJobsBtn = document.getElementById("tab-jobs");
       const tabAllBtn = document.getElementById("tab-all");
+      const tabPricesBtn = document.getElementById("tab-prices");
       const tabCatalogBtn = document.getElementById("tab-catalog");
       const cardBrowseSkus = document.getElementById("card-browse-skus");
+      const cardBrowsePrices = document.getElementById("card-browse-prices");
       const tabHint = document.getElementById("tab-hint");
       const viewJobs = document.getElementById("view-jobs");
       const viewAll = document.getElementById("view-all");
+      const viewPrices = document.getElementById("view-prices");
       const viewCatalog = document.getElementById("view-catalog");
+      const pricesScanStatus = document.getElementById("prices-scan-status");
+      const pricesSearchInput = document.getElementById("prices-search");
+      const pricesCategorySelect = document.getElementById("prices-category");
+      const pricesMatchCount = document.getElementById("prices-match-count");
+      const pricesClearBtn = document.getElementById("prices-clear");
+      const pricesBody = document.getElementById("prices-body");
       const timelineList = document.getElementById("timeline-list");
       const timelineCount = document.getElementById("timeline-count");
       const jobDetail = document.getElementById("job-detail");
@@ -1093,6 +1184,8 @@ export function renderDashboardHtml(
       function syncHash() {
         if (activeTab === "all") {
           history.replaceState(null, "", "#all");
+        } else if (activeTab === "prices") {
+          history.replaceState(null, "", "#prices");
         } else if (activeTab === "catalog") {
           history.replaceState(null, "", "#catalog");
         } else if (selectedJobId) {
@@ -1104,6 +1197,8 @@ export function renderDashboardHtml(
         const hash = window.location.hash || "";
         if (hash === "#all") {
           activeTab = "all";
+        } else if (hash === "#prices") {
+          activeTab = "prices";
         } else if (hash === "#catalog") {
           activeTab = "catalog";
         } else if (hash.startsWith("#job=")) {
@@ -1121,24 +1216,31 @@ export function renderDashboardHtml(
         tabJobsBtn.setAttribute("aria-selected", String(tab === "jobs"));
         tabAllBtn.classList.toggle("active", tab === "all");
         tabAllBtn.setAttribute("aria-selected", String(tab === "all"));
+        tabPricesBtn.classList.toggle("active", tab === "prices");
+        tabPricesBtn.setAttribute("aria-selected", String(tab === "prices"));
         tabCatalogBtn.classList.toggle("active", tab === "catalog");
         tabCatalogBtn.setAttribute("aria-selected", String(tab === "catalog"));
         viewJobs.classList.toggle("hidden", tab !== "jobs");
         viewAll.classList.toggle("hidden", tab !== "all");
+        viewPrices.classList.toggle("hidden", tab !== "prices");
         viewCatalog.classList.toggle("hidden", tab !== "catalog");
 
         if (tabHint) {
           tabHint.textContent =
             tab === "catalog"
               ? "Browse all tracked catalog items by category, subcategory, SKU series, or search across names & SKUs."
-              : tab === "all"
-                ? "Search every newly discovered product across all tracked jobs."
-                : "Showing notable jobs (new products or errors). Use ← / → keys to step between jobs.";
+              : tab === "prices"
+                ? "Daily full-catalog price scan runs 7:05–7:55 AM Eastern (finishing before 8:00 AM). Tracks drops, sales, and increases."
+                : tab === "all"
+                  ? "Search every newly discovered product across all tracked jobs."
+                  : "Showing notable jobs (new products or errors). Use ← / → keys to step between jobs.";
         }
 
         syncHash();
         if (tab === "all") {
           renderAllFinds();
+        } else if (tab === "prices") {
+          renderPriceChanges();
         } else if (tab === "catalog") {
           if (!catalogState.loaded) {
             fetchCatalogSkus();
@@ -1146,6 +1248,119 @@ export function renderDashboardHtml(
         } else {
           renderJobsView();
         }
+      }
+
+      function initPricesControls() {
+        const cats = uniqueCategories(allPriceChanges);
+        pricesCategorySelect.innerHTML =
+          '<option value="">All Categories (' +
+          cats.length +
+          ")</option>" +
+          cats.map((c) => '<option value="' + esc(c) + '">' + esc(c) + "</option>").join("");
+
+        const wlCount = (watchlist.skus || []).length + (watchlist.categories || []).length;
+        const wlText =
+          wlCount > 0
+            ? "Alert filter: " + wlCount + " watched item(s)"
+            : "Alert filter: All catalog changes";
+        const runText = lastPriceRun
+          ? "Last scan: " +
+            lastPriceRun.formattedTime +
+            " (" +
+            lastPriceRun.scannedSkus.toLocaleString("en-US") +
+            " SKUs)"
+          : "Daily scan runs 7:05–7:55 AM Eastern";
+        pricesScanStatus.textContent = runText + " · " + wlText;
+      }
+
+      function kindBadge(kind) {
+        if (kind === "new_sale") return '<span class="pill pill-ok">New Sale</span>';
+        if (kind === "price_drop") return '<span class="pill pill-ok">Price Drop</span>';
+        if (kind === "sale_ended") return '<span class="pill pill-warn">Sale Ended</span>';
+        return '<span class="pill pill-warn">Price Increase</span>';
+      }
+
+      function renderPriceChanges() {
+        const filtered = allPriceChanges.filter((c) => {
+          if (priceFilter === "drop" && c.direction !== "drop") return false;
+          if (priceFilter === "increase" && c.direction !== "increase") return false;
+          if (priceFilter === "watched" && !c.watched) return false;
+          return matchesQuery(c, priceSearch, priceCategory);
+        });
+
+        pricesMatchCount.textContent =
+          "Showing " + filtered.length + " of " + allPriceChanges.length;
+        pricesClearBtn.classList.toggle(
+          "hidden",
+          !(priceSearch || priceCategory || priceFilter !== "all"),
+        );
+
+        if (filtered.length === 0) {
+          pricesBody.innerHTML =
+            '<tr><td colspan="7" class="empty-state"><strong>' +
+            (allPriceChanges.length === 0
+              ? "No price changes detected yet"
+              : "No price changes match your filter") +
+            "</strong>" +
+            (allPriceChanges.length === 0
+              ? "The daily price sweep scans all ~11,000 SKUs each morning between 7:05 and 7:55 AM Eastern and logs every drop, sale, and increase here."
+              : "Try adjusting your search or filter pills above.") +
+            "</td></tr>";
+          return;
+        }
+
+        pricesBody.innerHTML = filtered
+          .map((c) => {
+            const trail =
+              Array.isArray(c.breadcrumbs) && c.breadcrumbs.length > 0
+                ? c.breadcrumbs.join(" › ")
+                : c.category || "Haas Tooling";
+            const sign = c.delta > 0 ? "+" : "-";
+            const absDelta = Math.abs(c.delta).toLocaleString("en-US", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            });
+            const pctStr = (c.deltaPercent > 0 ? "+" : "") + c.deltaPercent.toFixed(1) + "%";
+            const deltaCls = c.direction === "drop" ? "pill-ok" : "pill-warn";
+            const oldFmt = formatPrice({ price: c.oldPrice, currency: c.currency });
+            const newFmt = formatPrice({ price: c.newPrice, currency: c.currency });
+            const watchPill = c.watched ? ' <span class="pill pill-svc">Watched</span>' : "";
+
+            return (
+              "<tr>" +
+              '<td><code class="sku">' +
+              esc(c.sku) +
+              "</code>" +
+              watchPill +
+              "</td>" +
+              '<td><a class="prod-link" href="' +
+              esc(c.url) +
+              '" target="_blank" rel="noopener noreferrer">' +
+              esc(c.name) +
+              "</a></td>" +
+              '<td class="muted">' +
+              esc(trail) +
+              "</td>" +
+              '<td class="price-cell"><span class="muted" style="text-decoration:line-through;font-weight:400;">' +
+              esc(oldFmt) +
+              "</span> → " +
+              esc(newFmt) +
+              "</td>" +
+              '<td><span class="pill ' +
+              deltaCls +
+              '">' +
+              esc(sign + "$" + absDelta + " (" + pctStr + ")") +
+              "</span></td>" +
+              "<td>" +
+              kindBadge(c.kind) +
+              "</td>" +
+              '<td class="muted" style="white-space:nowrap;">' +
+              esc(c.formattedTime) +
+              "</td>" +
+              "</tr>"
+            );
+          })
+          .join("");
       }
 
       async function fetchCatalogSkus() {
@@ -1822,10 +2037,43 @@ export function renderDashboardHtml(
       // Wire events
       tabJobsBtn.addEventListener("click", () => setTab("jobs"));
       tabAllBtn.addEventListener("click", () => setTab("all"));
+      tabPricesBtn.addEventListener("click", () => setTab("prices"));
       tabCatalogBtn.addEventListener("click", () => setTab("catalog"));
       if (cardBrowseSkus) {
         cardBrowseSkus.addEventListener("click", () => setTab("catalog"));
       }
+      if (cardBrowsePrices) {
+        cardBrowsePrices.addEventListener("click", () => setTab("prices"));
+      }
+
+      document.querySelectorAll("[data-price-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          priceFilter = btn.getAttribute("data-price-filter") || "all";
+          document.querySelectorAll("[data-price-filter]").forEach((el) => {
+            el.classList.toggle("active", el === btn);
+          });
+          renderPriceChanges();
+        });
+      });
+      pricesSearchInput.addEventListener("input", (e) => {
+        priceSearch = e.target.value;
+        renderPriceChanges();
+      });
+      pricesCategorySelect.addEventListener("change", (e) => {
+        priceCategory = e.target.value;
+        renderPriceChanges();
+      });
+      pricesClearBtn.addEventListener("click", () => {
+        priceFilter = "all";
+        priceSearch = "";
+        priceCategory = "";
+        pricesSearchInput.value = "";
+        pricesCategorySelect.value = "";
+        document.querySelectorAll("[data-price-filter]").forEach((el) => {
+          el.classList.toggle("active", el.getAttribute("data-price-filter") === "all");
+        });
+        renderPriceChanges();
+      });
 
       catalogSearchInput.addEventListener("input", (e) => {
         catalogState.query = e.target.value;
@@ -1934,6 +2182,7 @@ export function renderDashboardHtml(
       });
 
       initAllFindsControls();
+      initPricesControls();
       readHash();
       setTab(activeTab);
     })();

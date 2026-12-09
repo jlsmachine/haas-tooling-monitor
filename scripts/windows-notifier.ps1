@@ -107,34 +107,53 @@ if ($lastSeen) {
 
 $response = Invoke-RestMethod -Uri $endpoint -Method Get -TimeoutSec 20
 $finds = @($response.recentFinds)
+$priceChanges = @($response.recentPriceChanges)
 
 if ($null -eq $lastSeen -and -not $ShowLatestOnFirstRun) {
-  $initTimestamp = if ($finds.Count -gt 0) { $finds[0].discoveredAt } else { (Get-Date).ToUniversalTime().ToString("o") }
+  $initTimestamp = if ($finds.Count -gt 0) { $finds[0].discoveredAt } elseif ($priceChanges.Count -gt 0) { $priceChanges[0].detectedAt } else { (Get-Date).ToUniversalTime().ToString("o") }
   @{ lastSeen = $initTimestamp } | ConvertTo-Json | Set-Content -Path $stateFile -Encoding UTF8
   Write-Output "Initialized local notifier state at $initTimestamp (no toast shown on first run)."
   exit 0
 }
 
-if ($finds.Count -eq 0) {
-  Write-Output "No new Haas Tooling products since $lastSeen."
+if ($finds.Count -eq 0 -and $priceChanges.Count -eq 0) {
+  Write-Output "No new Haas Tooling products or price changes since $lastSeen."
   exit 0
 }
 
-if ($finds.Count -eq 1) {
+if ($finds.Count -eq 1 -and $priceChanges.Count -eq 0) {
   $item = $finds[0]
   $priceText = if ($item.price) { " - `$$($item.price)" } else { "" }
   Show-WindowsToast `
     -Title "New Haas Tooling Product" `
     -Body "$($item.name) ($($item.sku))$priceText" `
     -LaunchUrl $item.url
-} else {
+} elseif ($finds.Count -gt 0) {
   $preview = ($finds | Select-Object -First 3 | ForEach-Object { "$($_.name) ($($_.sku))" }) -join ", "
+  $extra = if ($priceChanges.Count -gt 0) { " + $($priceChanges.Count) price change(s)" } else { "" }
   Show-WindowsToast `
-    -Title "$($finds.Count) New Haas Tooling Products" `
+    -Title "$($finds.Count) New Haas Tooling Product(s)$extra" `
     -Body $preview `
     -LaunchUrl "$baseUrl/"
+} elseif ($priceChanges.Count -eq 1) {
+  $pc = $priceChanges[0]
+  Show-WindowsToast `
+    -Title "Haas Tooling Price Change" `
+    -Body "$($pc.name) ($($pc.sku)): `$$($pc.oldPrice) -> `$$($pc.newPrice) ($($pc.deltaPercent)%)" `
+    -LaunchUrl $pc.url
+} else {
+  $drops = @($priceChanges | Where-Object { $_.direction -eq "drop" }).Count
+  $incs = $priceChanges.Count - $drops
+  $preview = ($priceChanges | Select-Object -First 2 | ForEach-Object { "$($_.sku): `$$($_.oldPrice)->`$$($_.newPrice)" }) -join ", "
+  Show-WindowsToast `
+    -Title "$($priceChanges.Count) Haas Price Changes ($drops drop, $incs up)" `
+    -Body $preview `
+    -LaunchUrl "$baseUrl/#prices"
 }
 
-$newestTimestamp = $finds[0].discoveredAt
+$timestamps = @()
+if ($finds.Count -gt 0) { $timestamps += $finds[0].discoveredAt }
+if ($priceChanges.Count -gt 0) { $timestamps += $priceChanges[0].detectedAt }
+$newestTimestamp = ($timestamps | Sort-Object -Descending | Select-Object -First 1)
 @{ lastSeen = $newestTimestamp } | ConvertTo-Json | Set-Content -Path $stateFile -Encoding UTF8
-Write-Output "Notified $($finds.Count) new product(s); updated state to $newestTimestamp."
+Write-Output "Notified $($finds.Count) new product(s) and $($priceChanges.Count) price change(s); updated state to $newestTimestamp."

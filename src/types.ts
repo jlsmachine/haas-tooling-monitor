@@ -122,6 +122,60 @@ export interface CatalogSkusPage {
 	items: CatalogSkuItem[];
 }
 
+/**
+ * Compact per-SKU price tuple stored in KV: [effectivePrice, regularPrice, onSale (0|1)]
+ */
+export type PriceSnapshotEntry = [number, number, 0 | 1];
+
+export type PriceChangeKind = "new_sale" | "sale_ended" | "price_drop" | "price_increase";
+
+export interface PriceChange {
+	sku: string;
+	name: string;
+	url: string;
+	category: string;
+	topCategory: string;
+	breadcrumbs: string[];
+	oldPrice: string;
+	newPrice: string;
+	regularPrice: string | null;
+	delta: number;
+	deltaPercent: number;
+	direction: "drop" | "increase";
+	kind: PriceChangeKind;
+	currency: string;
+	watched: boolean;
+	detectedAt: string;
+}
+
+export interface PriceSweepState {
+	sweepId: string;
+	startedAt: string;
+	nextPage: number;
+	totalPages: number | null;
+	collected: Record<string, PriceSnapshotEntry>;
+}
+
+export interface PriceRunSummary {
+	timestamp: string;
+	status: "initialized" | "no_changes" | "price_changes" | "in_progress" | "error";
+	scannedSkus: number;
+	changeCount: number;
+	matchedAlertCount: number;
+	dropsCount: number;
+	increasesCount: number;
+	pagesCompleted?: number;
+	totalPages?: number;
+	notifiedChannels: ChannelResult[];
+	error?: string;
+}
+
+export interface PriceWatchlist {
+	skus: string[];
+	categories: string[];
+	updatedAt: string;
+}
+
 export interface CheckOptions {
 	dryRun?: boolean;
 	force?: boolean;

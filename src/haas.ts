@@ -151,6 +151,208 @@ export async function fetchServicePartEntries(
 	return Array.from(entries.values());
 }
 
+export interface SearchPriceItem {
+	sku: string;
+	name: string;
+	effectivePrice: number;
+	regularPrice: number;
+	onSale: boolean;
+	currency: string;
+	salesLabel: string | null;
+	discontinued: boolean;
+}
+
+export interface SearchPricePageResult {
+	currentPage: number;
+	totalPages: number;
+	totalResults: number;
+	items: SearchPriceItem[];
+}
+
+interface RawSearchProduct {
+	code?: unknown;
+	name?: unknown;
+	price?: { value?: unknown; currencyIso?: unknown };
+	strikethroughPrice?: { value?: unknown; currencyIso?: unknown };
+	salesLabel?: unknown;
+	discontinued?: unknown;
+}
+
+interface RawSearchTail {
+	pagination?: { currentPage?: unknown; totalPages?: unknown; totalResults?: unknown };
+	products?: RawSearchProduct[];
+}
+
+/**
+ * Fetches one page of `searchProducts` sorted deterministically by `code-asc`,
+ * streaming past the ~1.9 MB `facets` array and parsing only `{ pagination, products }`
+ * (~120 KB) to stay well within Cloudflare Workers memory and CPU budgets.
+ */
+export async function fetchSearchProductsPricePage(
+	searchApiUrl: string,
+	currentPage: number,
+	pageSize = 200,
+	fetcher: typeof fetch = fetch,
+): Promise<SearchPricePageResult> {
+	const body = JSON.stringify([
+		{
+			currentPage,
+			pageSize,
+			sort: "code-asc",
+		},
+	]);
+	const url = `${searchApiUrl}?body=${encodeURIComponent(body)}`;
+	const response = await fetcher(url, {
+		headers: {
+			"User-Agent": USER_AGENT,
+			Accept: "application/json",
+		},
+	});
+
+	if (!response.ok) {
+		throw new Error(`Failed to fetch price page ${currentPage}: HTTP ${response.status}`);
+	}
+
+	const parsed = await parseSearchProductsStream(response);
+	const items: SearchPriceItem[] = [];
+
+	for (const raw of parsed.products ?? []) {
+		const sku = typeof raw.code === "string" ? raw.code.trim() : "";
+		if (!sku) continue;
+
+		const baseVal = typeof raw.price?.value === "number" ? raw.price.value : Number.NaN;
+		const strikeVal =
+			typeof raw.strikethroughPrice?.value === "number"
+				? raw.strikethroughPrice.value
+				: Number.NaN;
+
+		if (Number.isNaN(baseVal) && Number.isNaN(strikeVal)) {
+			continue;
+		}
+
+		const salesLabel =
+			typeof raw.salesLabel === "string" && raw.salesLabel.trim() ? raw.salesLabel.trim() : null;
+
+		let effectivePrice: number;
+		let regularPrice: number;
+		let onSale = false;
+
+		if (!Number.isNaN(baseVal) && !Number.isNaN(strikeVal) && strikeVal > 0 && strikeVal < baseVal) {
+			// Haas Tooling API stores regular price in `price` and discounted sale price in `strikethroughPrice`
+			effectivePrice = roundCents(strikeVal);
+			regularPrice = roundCents(baseVal);
+			onSale = true;
+		} else if (!Number.isNaN(baseVal) && !Number.isNaN(strikeVal) && baseVal > 0 && baseVal < strikeVal) {
+			effectivePrice = roundCents(baseVal);
+			regularPrice = roundCents(strikeVal);
+			onSale = true;
+		} else {
+			const val = !Number.isNaN(baseVal) ? baseVal : strikeVal;
+			effectivePrice = roundCents(val);
+			regularPrice = roundCents(val);
+			onSale = Boolean(salesLabel && salesLabel.toLowerCase().includes("sale"));
+		}
+
+		const currency =
+			typeof raw.price?.currencyIso === "string" && raw.price.currencyIso.trim()
+				? raw.price.currencyIso.trim()
+				: "USD";
+
+		items.push({
+			sku,
+			name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : `Haas Tooling ${sku}`,
+			effectivePrice,
+			regularPrice,
+			onSale,
+			currency,
+			salesLabel,
+			discontinued: raw.discontinued === true,
+		});
+	}
+
+	return {
+		currentPage: Number(parsed.pagination?.currentPage ?? currentPage),
+		totalPages: Number(parsed.pagination?.totalPages ?? 1),
+		totalResults: Number(parsed.pagination?.totalResults ?? items.length),
+		items,
+	};
+}
+
+function roundCents(value: number): number {
+	return Math.round(value * 100) / 100;
+}
+
+const PAGINATION_MARKER = '"pagination":';
+const MAX_STREAM_TAIL_BYTES = 2 * 1024 * 1024;
+
+async function parseSearchProductsStream(response: Response): Promise<RawSearchTail> {
+	if (!response.body) {
+		const text = await response.text();
+		const idx = text.indexOf(PAGINATION_MARKER);
+		if (idx > 0 && text.includes('"facets":')) {
+			return JSON.parse(`{${text.slice(idx)}`) as RawSearchTail;
+		}
+		return JSON.parse(text) as RawSearchTail;
+	}
+
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder("utf-8");
+	let foundMarker = false;
+	let carry = "";
+	const tailChunks: string[] = [];
+	const fallbackChunks: string[] = [];
+	let fallbackBytes = 0;
+	let tailBytes = 0;
+
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			const chunk = decoder.decode(value, { stream: true });
+
+			if (foundMarker) {
+				tailBytes += chunk.length;
+				if (tailBytes > MAX_STREAM_TAIL_BYTES) {
+					throw new Error("searchProducts tail exceeded 2 MB safety limit");
+				}
+				tailChunks.push(chunk);
+				continue;
+			}
+
+			// Keep small responses intact in case a test/mock omits `"facets":`
+			if (fallbackBytes < 256 * 1024) {
+				fallbackChunks.push(chunk);
+				fallbackBytes += chunk.length;
+			}
+
+			const combined = carry + chunk;
+			const markerIdx = combined.indexOf(PAGINATION_MARKER);
+			if (markerIdx >= 0) {
+				foundMarker = true;
+				const tailPart = combined.slice(markerIdx);
+				tailBytes += tailPart.length;
+				tailChunks.push(tailPart);
+				carry = "";
+				fallbackChunks.length = 0;
+			} else {
+				carry = combined.slice(-PAGINATION_MARKER.length);
+			}
+		}
+
+		const flushed = decoder.decode();
+		if (foundMarker) {
+			if (flushed) tailChunks.push(flushed);
+			return JSON.parse(`{${tailChunks.join("")}`) as RawSearchTail;
+		}
+		if (flushed && fallbackBytes < 256 * 1024) {
+			fallbackChunks.push(flushed);
+		}
+		return JSON.parse(fallbackChunks.join("")) as RawSearchTail;
+	} finally {
+		reader.releaseLock();
+	}
+}
+
 /**
  * Fetches a single product page and extracts structured product details from JSON-LD and meta tags.
  */

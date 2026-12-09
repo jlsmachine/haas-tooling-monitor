@@ -1,6 +1,10 @@
 import { env, SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
-import { fetchSitemapEntries, parseProductHtml } from "../src/haas.ts";
+import {
+	fetchSearchProductsPricePage,
+	fetchSitemapEntries,
+	parseProductHtml,
+} from "../src/haas.ts";
 import {
 	getJobHistory,
 	KV_CATALOG_INDEX,
@@ -12,10 +16,20 @@ import {
 	runMonitorCheck,
 	saveCatalogIndex,
 } from "../src/monitor.ts";
+import {
+	KV_LAST_PRICE_RUN,
+	KV_PRICE_CHANGES,
+	KV_PRICE_SNAPSHOT,
+	KV_PRICE_SWEEP_STATE,
+	KV_PRICE_WATCHLIST,
+	runPriceSweepStep,
+	savePriceWatchlist,
+} from "../src/prices.ts";
 import { shouldRunAtLocalHour } from "../src/schedule.ts";
 import type {
 	CatalogIndex,
 	CatalogSkusPage,
+	PriceChange,
 	ProductInfo,
 	RunSummary,
 	TrackedJob,
@@ -129,6 +143,11 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 		await env.CATALOG_KV.delete(KV_LAST_RUN);
 		await env.CATALOG_KV.delete(KV_JOB_HISTORY);
 		await env.CATALOG_KV.delete(KV_CATALOG_INDEX);
+		await env.CATALOG_KV.delete(KV_PRICE_SNAPSHOT);
+		await env.CATALOG_KV.delete(KV_PRICE_SWEEP_STATE);
+		await env.CATALOG_KV.delete(KV_PRICE_CHANGES);
+		await env.CATALOG_KV.delete(KV_LAST_PRICE_RUN);
+		await env.CATALOG_KV.delete(KV_PRICE_WATCHLIST);
 	});
 
 	it("records notable jobs (new_products and error), skips quiet runs in history, and serves /api/jobs", async () => {
@@ -384,6 +403,159 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 			body: JSON.stringify(catalogIndex),
 		});
 		expect(syncRes.status).toBe(503);
+	});
+
+	it("streams searchProducts past large facets, runs chunked price sweep, tracks all changes, and filters alerts by watchlist", async () => {
+		// Verify streaming past a simulated large facets payload across small chunks
+		const hugeFacets = JSON.stringify({
+			facets: [{ name: "BigFacet", values: Array.from({ length: 400 }, (_, i) => ({ name: `Cat ${i}` })) }],
+			pagination: { currentPage: 0, totalPages: 2, totalResults: 2 },
+			products: [
+				{
+					code: "09-0020",
+					name: "HSF-325 Shrink Fit Machine",
+					price: { value: 8999.95, currencyIso: "USD" },
+					strikethroughPrice: { value: 5499.97, currencyIso: "USD" },
+					salesLabel: "Sale",
+				},
+			],
+			sorts: [{ code: "code-asc" }],
+		});
+		const encoded = new TextEncoder().encode(hugeFacets);
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				for (let i = 0; i < encoded.length; i += 257) {
+					controller.enqueue(encoded.slice(i, i + 257));
+				}
+				controller.close();
+			},
+		});
+		const streamedPage = await fetchSearchProductsPricePage(
+			"https://www.haastooling.com/api/commerce/product/searchProducts",
+			0,
+			200,
+			async () => new Response(stream, { status: 200 }),
+		);
+		expect(streamedPage.totalPages).toBe(2);
+		expect(streamedPage.items[0]?.effectivePrice).toBe(5499.97);
+		expect(streamedPage.items[0]?.regularPrice).toBe(8999.95);
+		expect(streamedPage.items[0]?.onSale).toBe(true);
+
+		// Multi-step chunked sweep + watchlist alert filtering
+		let phase: "baseline" | "changed" = "baseline";
+		const notifiedPayloads: Array<{ url: string; body: string }> = [];
+
+		const mockFetch: typeof fetch = async (input, init) => {
+			const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+			if (url.includes("searchProducts")) {
+				const parsedUrl = new URL(url);
+				const bodyParam = JSON.parse(parsedUrl.searchParams.get("body") ?? "[]") as Array<{
+					currentPage?: number;
+				}>;
+				const pg = bodyParam[0]?.currentPage ?? 0;
+				const products =
+					pg === 0
+						? [
+								{
+									code: "09-0020",
+									name: "HSF-325 Shrink Fit Machine",
+									price: { value: 8999.95, currencyIso: "USD" },
+									...(phase === "changed"
+										? {
+												strikethroughPrice: { value: 5499.97, currencyIso: "USD" },
+												salesLabel: "Sale",
+											}
+										: {}),
+								},
+							]
+						: [
+								{
+									code: "03-0001",
+									name: "1/2 Carbide End Mill",
+									price: { value: phase === "changed" ? 52.0 : 45.0, currencyIso: "USD" },
+								},
+							];
+				return Response.json({
+					facets: [],
+					pagination: { currentPage: pg, totalPages: 2, totalResults: 2 },
+					products,
+				});
+			}
+			if (
+				url === "https://api.resend.com/emails" ||
+				url.startsWith("https://discord.com/api/webhooks/") ||
+				url.startsWith("https://hooks.slack.com/services/")
+			) {
+				notifiedPayloads.push({ url, body: String(init?.body ?? "") });
+				return Response.json({ ok: true });
+			}
+			return new Response("Not Found", { status: 404 });
+		};
+
+		const testEnv = Object.assign(Object.create(env), {
+			RESEND_API_KEY: "re_test_key",
+			EMAIL_TO: "shop@example.com",
+			DISCORD_WEBHOOK_URL: "https://discord.com/api/webhooks/123/abc",
+			SLACK_WEBHOOK_URL: "https://hooks.slack.com/services/T00/B00/XXX",
+		}) as Env;
+
+		// Watch only 09-0020 for alerts (03-0001 should still appear on dashboard, not trigger alerts)
+		await savePriceWatchlist(testEnv, ["09-0020"], []);
+
+		// Baseline sweep: 1 page per step -> step 1 in_progress, step 2 initialized (0 alerts)
+		const b1 = await runPriceSweepStep(testEnv, {
+			pagesPerStep: 1,
+			now: new Date("2026-12-09T12:05:00Z"),
+			fetcher: mockFetch,
+		});
+		expect(b1.status).toBe("in_progress");
+		const b2 = await runPriceSweepStep(testEnv, {
+			pagesPerStep: 1,
+			now: new Date("2026-12-09T12:15:00Z"),
+			fetcher: mockFetch,
+		});
+		expect(b2.status).toBe("initialized");
+		expect(b2.scannedSkus).toBe(2);
+		expect(notifiedPayloads).toHaveLength(0);
+
+		// Next morning sweep: 09-0020 goes on sale (drop), 03-0001 increases
+		phase = "changed";
+		const c1 = await runPriceSweepStep(testEnv, {
+			pagesPerStep: 1,
+			now: new Date("2026-12-10T12:05:00Z"),
+			fetcher: mockFetch,
+		});
+		expect(c1.status).toBe("in_progress");
+		const c2 = await runPriceSweepStep(testEnv, {
+			pagesPerStep: 1,
+			now: new Date("2026-12-10T12:15:00Z"),
+			fetcher: mockFetch,
+		});
+		expect(c2.status).toBe("price_changes");
+		expect(c2.changeCount).toBe(2);
+		expect(c2.matchedAlertCount).toBe(1);
+		expect(c2.dropsCount).toBe(1);
+		expect(c2.increasesCount).toBe(1);
+		expect(notifiedPayloads).toHaveLength(3);
+		expect(notifiedPayloads[0]?.body).toContain("09-0020");
+		expect(notifiedPayloads[0]?.body).not.toContain("03-0001");
+
+		// Verify /api/price-changes returns both changes on dashboard, and ?watchedOnly=true returns 1
+		const pcRes = await SELF.fetch("https://example.com/api/price-changes");
+		expect(pcRes.status).toBe(200);
+		const pcJson = (await pcRes.json()) as { count: number; changes: PriceChange[] };
+		expect(pcJson.count).toBe(2);
+		expect(pcJson.changes[0]?.kind).toBe("new_sale");
+		expect(pcJson.changes[1]?.kind).toBe("price_increase");
+
+		const watchedRes = await SELF.fetch("https://example.com/api/price-changes?watchedOnly=true");
+		const watchedJson = (await watchedRes.json()) as { count: number };
+		expect(watchedJson.count).toBe(1);
+
+		// Verify dashboard renders Price Changes tab
+		const dashHtml = await (await SELF.fetch("https://example.com/")).text();
+		expect(dashHtml).toContain("Price Changes");
+		expect(dashHtml).toContain("5499.97");
 	});
 
 	it("protects POST /api/check when ADMIN_TOKEN is missing", async () => {

@@ -11,12 +11,15 @@ A lightweight Cloudflare Worker that monitors [haastooling.com](https://www.haas
   - **Discord** via Incoming Webhook (batched rich embeds)
   - **Slack** via Incoming Webhook (Block Kit cards)
   - **Windows Desktop Toast Notifications** via [scripts/windows-notifier.ps1](scripts/windows-notifier.ps1) and Task Scheduler
+- **Daily Price-Change Monitoring:** Streams all ~11,000 catalog prices in lightweight chunks between **7:05–7:55 AM Eastern** (finishing right before the 8:00 AM check), tracking price drops, new sales, ended sales, and price increases on the dashboard—with an optional SKU/category watchlist filter for alerts.
 - **Built-In Dashboard & Feeds:**
-  - `GET /` — Interactive dark-themed dashboard with a **Tracked Jobs** timeline (notable runs with new products or errors), **All Finds** cross-job view, and a full **Catalog SKUs** browser (browse all 11,000+ items by top category, subcategory, SKU series, price sort, and full-text search)
+  - `GET /` — Interactive dark-themed dashboard with **Tracked Jobs**, **All Finds**, **Price Changes** (`#prices`), and **Catalog SKUs** (`#catalog`) tabs
   - `GET /api/jobs` & `GET /api/jobs/:id` — JSON API for tracked notable jobs and per-job product lists
+  - `GET /api/price-changes` & `GET /api/watchlist` (`PUT /api/watchlist` with `ADMIN_TOKEN`) — Tracked price changes and optional alert watchlist
+  - `POST /api/price-check` — Admin endpoint to run a price sweep step, seed baseline (`?seed=true`), or send a sample price alert (`?testNotify=true`)
   - `GET /api/skus` & `GET /api/sku/:sku` — Paginated, category-filterable catalog browser and live product details API
   - `POST /api/catalog/sync` — Admin endpoint used by `scripts/populate-catalog.mjs` to refresh the full catalog index in KV
-  - `GET /api/latest` — JSON endpoint (supports `?since=<ISO_TIMESTAMP>` for local/desktop pollers)
+  - `GET /api/latest` — JSON endpoint (supports `?since=<ISO_TIMESTAMP>` for local/desktop pollers; includes both new products and price changes)
   - `GET /feed.xml` — Atom 1.0 feed of newly discovered products
   - `POST /api/check` — Protected by constant-time `ADMIN_TOKEN` Bearer auth (`?dryRun=true` or `?testNotify=true`)
 - **Zero First-Run Spam:** On its first run, the Worker seeds KV with all existing SKUs as the baseline without sending notifications. Every subsequent run notifies only on newly added products.
@@ -86,6 +89,8 @@ npx cf deploy --secrets-file .secrets.json
 | `TIMEZONE` | `cloudflare.config.ts` | IANA timezone for local check hours (default: `America/New_York`) |
 | `CHECK_HOURS` | `cloudflare.config.ts` | Comma-separated 24-hour local check hours (default: `8,12,16`) |
 | `CATEGORY_FILTER` | `cloudflare.config.ts` | Optional comma-separated keyword/category filter (e.g. `"End Mills,Workholding"`). Empty = all products |
+| `PRICE_ALERT_CATEGORIES` | `cloudflare.config.ts` | Optional comma-separated categories to limit price-change notifications (empty = all changes, unless KV watchlist is set) |
+| `PRICE_ALERT_SKUS` | `cloudflare.config.ts` | Optional comma-separated SKUs to limit price-change notifications |
 | `INCLUDE_SERVICE_PARTS` | `cloudflare.config.ts` | Enabled (`"true"`) by default to also monitor Haas Service Parts (`hpecomm-svc`) alongside tooling |
 
 ---
@@ -140,4 +145,7 @@ npm run dev         # Start local Workers dev server
 
 # Refresh the full 11,000+ SKU catalog index (names, categories, breadcrumbs, prices)
 node scripts/populate-catalog.mjs --worker-url "https://<WORKER_URL>"
+
+# Seed the initial ~11,000 SKU price baseline immediately (otherwise auto-seeded on first 7 AM sweep)
+node scripts/seed-prices.mjs --worker-url "https://<WORKER_URL>"
 ```

@@ -18,20 +18,29 @@ export default defineConfig({
 				headSamplingRate: 0.1,
 			},
 		},
-		// Fires at the top of 12/13, 16/17, and 20/21 UTC to cover 8 AM, 12 PM, and 4 PM
-		// Eastern across both EST (UTC-5) and EDT (UTC-4). The scheduled() handler checks
-		// the exact local hour in TIMEZONE so it executes strictly at 8:00, 12:00, and 16:00.
-		triggers: [triggers.scheduled({ schedule: "0 12,13,16,17,20,21 * * *" })],
+		// Trigger 1: Top-of-hour check for new products & service parts at 8 AM, 12 PM, 4 PM Eastern (EST/EDT).
+		// Trigger 2: 6 lightweight chunked ticks (7:05–7:55 AM Eastern across EST/EDT) that scan all ~11,000
+		// catalog prices and finish right before the 8:00 AM check.
+		triggers: [
+			triggers.scheduled({ schedule: "0 12,13,16,17,20,21 * * *" }),
+			triggers.scheduled({ schedule: "5,15,25,35,45,55 11,12 * * *" }),
+		],
 		env: {
 			CATALOG_KV: bindings.kv(),
 			TIMEZONE: bindings.text("America/New_York"),
 			CHECK_HOURS: bindings.text("8,12,16"),
+			PRICE_SCAN_HOUR: bindings.text("7"),
 			SITEMAP_URL: bindings.text("https://www.haastooling.com/sitemaps/product-sitemap-en.xml"),
 			SERVICE_PARTS_SITEMAP_URL: bindings.text(
 				"https://www.haastooling.com/api/commerce/product/searchProducts",
 			),
+			SEARCH_PRODUCTS_URL: bindings.text(
+				"https://www.haastooling.com/api/commerce/product/searchProducts",
+			),
 			INCLUDE_SERVICE_PARTS: bindings.text("true"),
 			CATEGORY_FILTER: bindings.text(""),
+			PRICE_ALERT_CATEGORIES: bindings.text(""),
+			PRICE_ALERT_SKUS: bindings.text(""),
 			EMAIL_FROM: bindings.text("Haas Tooling Monitor <onboarding@resend.dev>"),
 			EMAIL_TO: bindings.text(""),
 		},

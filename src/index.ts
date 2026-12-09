@@ -7,12 +7,24 @@ import {
 	runMonitorCheck,
 	saveCatalogIndex,
 } from "./monitor.ts";
-import { dispatchNotifications } from "./notify.ts";
-import { shouldRunAtLocalHour } from "./schedule.ts";
+import { dispatchNotifications, dispatchPriceChangeNotifications } from "./notify.ts";
+import {
+	getLastPriceRun,
+	getPriceChanges,
+	getPriceWatchlist,
+	KV_LAST_PRICE_RUN,
+	runPriceSweepStep,
+	savePriceSnapshot,
+	savePriceWatchlist,
+} from "./prices.ts";
+import { getLocalHour, shouldRunAtLocalHour } from "./schedule.ts";
 import {
 	getOptionalVar,
 	type CatalogIndex,
 	type CatalogSort,
+	type PriceChange,
+	type PriceRunSummary,
+	type PriceSnapshotEntry,
 	type ProductInfo,
 } from "./types.ts";
 import { renderAtomFeed, renderDashboardHtml } from "./ui.ts";
@@ -40,17 +52,24 @@ export default {
 			const url = new URL(request.url);
 
 			if (request.method === "GET" && url.pathname === "/") {
-				const [lastRun, jobs, recentFinds] = await Promise.all([
-					getLastRun(env),
-					getJobHistory(env),
-					getRecentFinds(env),
-				]);
+				const [lastRun, jobs, recentFinds, lastPriceRun, priceChanges, watchlist] =
+					await Promise.all([
+						getLastRun(env),
+						getJobHistory(env),
+						getRecentFinds(env),
+						getLastPriceRun(env),
+						getPriceChanges(env),
+						getPriceWatchlist(env),
+					]);
 				const html = renderDashboardHtml(
 					lastRun,
 					jobs,
 					recentFinds,
 					env.TIMEZONE,
 					env.CHECK_HOURS,
+					lastPriceRun,
+					priceChanges,
+					watchlist,
 				);
 				return new Response(html, {
 					headers: { "Content-Type": "text/html; charset=utf-8" },
@@ -58,21 +77,180 @@ export default {
 			}
 
 			if (request.method === "GET" && url.pathname === "/api/latest") {
-				const [lastRun, allRecent] = await Promise.all([
+				const [lastRun, allRecent, lastPriceRun, allPriceChanges] = await Promise.all([
 					getLastRun(env),
 					getRecentFinds(env),
+					getLastPriceRun(env),
+					getPriceChanges(env),
 				]);
 				const sinceParam = url.searchParams.get("since");
 				const sinceMs = sinceParam ? Date.parse(sinceParam) : Number.NaN;
 				const recentFinds = Number.isNaN(sinceMs)
 					? allRecent
 					: allRecent.filter((item) => Date.parse(item.discoveredAt) > sinceMs);
+				const recentPriceChanges = Number.isNaN(sinceMs)
+					? allPriceChanges
+					: allPriceChanges.filter((item) => Date.parse(item.detectedAt) > sinceMs);
 
 				return Response.json({
 					lastRun,
 					count: recentFinds.length,
 					recentFinds,
+					lastPriceRun,
+					priceChangeCount: recentPriceChanges.length,
+					recentPriceChanges,
 				});
+			}
+
+			if (request.method === "GET" && url.pathname === "/api/price-changes") {
+				const [lastPriceRun, allChanges, watchlist] = await Promise.all([
+					getLastPriceRun(env),
+					getPriceChanges(env),
+					getPriceWatchlist(env),
+				]);
+				const sinceParam = url.searchParams.get("since");
+				const sinceMs = sinceParam ? Date.parse(sinceParam) : Number.NaN;
+				const direction = url.searchParams.get("direction") ?? "";
+				const category = (url.searchParams.get("category") ?? "").trim().toLowerCase();
+				const query = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+				const watchedOnly = url.searchParams.get("watchedOnly") === "true";
+
+				const changes = allChanges.filter((c) => {
+					if (!Number.isNaN(sinceMs) && Date.parse(c.detectedAt) <= sinceMs) return false;
+					if (direction === "drop" && c.direction !== "drop") return false;
+					if (direction === "increase" && c.direction !== "increase") return false;
+					if (watchedOnly && !c.watched) return false;
+					if (category && c.category.toLowerCase() !== category && c.topCategory.toLowerCase() !== category) {
+						return false;
+					}
+					if (query) {
+						const hay = [c.sku, c.name, c.category, c.topCategory, ...c.breadcrumbs]
+							.join(" ")
+							.toLowerCase();
+						if (!hay.includes(query)) return false;
+					}
+					return true;
+				});
+
+				return Response.json({
+					lastPriceRun,
+					watchlist,
+					count: changes.length,
+					changes,
+				});
+			}
+
+			if (request.method === "GET" && url.pathname === "/api/watchlist") {
+				const watchlist = await getPriceWatchlist(env);
+				return Response.json({ watchlist });
+			}
+
+			if (request.method === "PUT" && url.pathname === "/api/watchlist") {
+				const adminToken = getOptionalVar(env, "ADMIN_TOKEN");
+				if (!adminToken) {
+					return Response.json(
+						{ error: "ADMIN_TOKEN secret is not configured on this Worker." },
+						{ status: 503 },
+					);
+				}
+				const authorized = await verifyBearerToken(
+					request.headers.get("Authorization"),
+					adminToken,
+				);
+				if (!authorized) {
+					return Response.json({ error: "Unauthorized" }, { status: 401 });
+				}
+				const body = (await request.json()) as { skus?: unknown; categories?: unknown };
+				const skus = Array.isArray(body.skus)
+					? body.skus.filter((s): s is string => typeof s === "string")
+					: [];
+				const categories = Array.isArray(body.categories)
+					? body.categories.filter((c): c is string => typeof c === "string")
+					: [];
+				const saved = await savePriceWatchlist(env, skus, categories);
+				return Response.json({ ok: true, watchlist: saved });
+			}
+
+			if (request.method === "POST" && url.pathname === "/api/price-check") {
+				const adminToken = getOptionalVar(env, "ADMIN_TOKEN");
+				if (!adminToken) {
+					return Response.json(
+						{ error: "ADMIN_TOKEN secret is not configured on this Worker." },
+						{ status: 503 },
+					);
+				}
+				const authorized = await verifyBearerToken(
+					request.headers.get("Authorization"),
+					adminToken,
+				);
+				if (!authorized) {
+					return Response.json({ error: "Unauthorized" }, { status: 401 });
+				}
+
+				if (url.searchParams.get("testNotify") === "true") {
+					const sampleChanges: PriceChange[] = [
+						{
+							sku: "09-0020",
+							name: "HSF-325, Bench Top Shrink Fit Machine",
+							url: "https://www.haastooling.com/p/09-0020",
+							category: "Shrink Fit Machines",
+							topCategory: "Mill Toolholding",
+							breadcrumbs: ["Mill Toolholding", "Shrink Fit Toolholders", "Shrink Fit Machines"],
+							oldPrice: "8999.95",
+							newPrice: "5499.97",
+							regularPrice: "8999.95",
+							delta: -3499.98,
+							deltaPercent: -38.9,
+							direction: "drop",
+							kind: "new_sale",
+							currency: "USD",
+							watched: true,
+							detectedAt: new Date().toISOString(),
+						},
+					];
+					const channels = await dispatchPriceChangeNotifications(env, sampleChanges, {
+						timeZone: env.TIMEZONE,
+						isTest: true,
+					});
+					return Response.json({ ok: true, testNotification: true, channels });
+				}
+
+				if (url.searchParams.get("seed") === "true") {
+					const payload = (await request.json()) as {
+						snapshot?: Record<string, PriceSnapshotEntry>;
+					};
+					if (!payload.snapshot || typeof payload.snapshot !== "object") {
+						return Response.json(
+							{ error: "Invalid seed payload: expected { snapshot: Record<string, [eff, reg, sale]> }" },
+							{ status: 400 },
+						);
+					}
+					const count = Object.keys(payload.snapshot).length;
+					const timestamp = new Date().toISOString();
+					const summary: PriceRunSummary = {
+						timestamp,
+						status: "initialized",
+						scannedSkus: count,
+						changeCount: 0,
+						matchedAlertCount: 0,
+						dropsCount: 0,
+						increasesCount: 0,
+						notifiedChannels: [],
+					};
+					await Promise.all([
+						savePriceSnapshot(env, payload.snapshot),
+						env.CATALOG_KV.put(KV_LAST_PRICE_RUN, JSON.stringify(summary)),
+					]);
+					return Response.json({ ok: true, ...summary });
+				}
+
+				const reset = url.searchParams.get("reset") === "true";
+				const pages = Number.parseInt(url.searchParams.get("pages") ?? "10", 10);
+				const summary = await runPriceSweepStep(env, {
+					reset,
+					pagesPerStep: Number.isNaN(pages) ? 10 : pages,
+				});
+				return Response.json(summary);
 			}
 
 			if (request.method === "GET" && url.pathname === "/api/jobs") {
@@ -258,6 +436,26 @@ export default {
 		ctx: ExecutionContext,
 	): Promise<void> {
 		const scheduledDate = new Date(controller.scheduledTime);
+
+		// Chunked daily price sweep trigger (runs at 7:05–7:55 AM local time, finishing before 8 AM)
+		if (controller.cron.startsWith("5,")) {
+			const targetHour = Number.parseInt(env.PRICE_SCAN_HOUR, 10);
+			const localHour = getLocalHour(scheduledDate, env.TIMEZONE);
+			if (!Number.isNaN(targetHour) && localHour !== targetHour) {
+				console.log(
+					JSON.stringify({
+						message: "skipping price sweep tick outside configured local hour",
+						scheduledTime: scheduledDate.toISOString(),
+						localHour,
+						targetHour,
+						timeZone: env.TIMEZONE,
+					}),
+				);
+				return;
+			}
+			ctx.waitUntil(runPriceSweepStep(env, { now: scheduledDate }));
+			return;
+		}
 
 		if (!shouldRunAtLocalHour(scheduledDate, env.TIMEZONE, env.CHECK_HOURS)) {
 			console.log(
