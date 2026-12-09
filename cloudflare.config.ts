@@ -41,6 +41,7 @@ export default defineConfig({
 			CATEGORY_FILTER: bindings.text(""),
 			PRICE_ALERT_CATEGORIES: bindings.text(""),
 			PRICE_ALERT_SKUS: bindings.text(""),
+			WINNERS_CIRCLE_DISCOUNT_PCT: bindings.text("10"),
 			EMAIL_FROM: bindings.text("Haas Tooling Monitor <onboarding@resend.dev>"),
 			EMAIL_TO: bindings.text(""),
 		},

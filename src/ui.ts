@@ -1,7 +1,9 @@
+import { computePricingBreakdown } from "./monitor.ts";
 import { formatLocalTime } from "./schedule.ts";
 import type {
 	PriceChange,
 	PriceRunSummary,
+	PriceSnapshotEntry,
 	PriceWatchlist,
 	ProductInfo,
 	RunSummary,
@@ -72,6 +74,8 @@ export function renderDashboardHtml(
 	lastPriceRun: PriceRunSummary | null = null,
 	priceChanges: PriceChange[] = [],
 	watchlist: PriceWatchlist = { skus: [], categories: [], updatedAt: "" },
+	priceSnapshot: Record<string, PriceSnapshotEntry> | null = null,
+	winnersCircleDiscountPct = 10,
 ): string {
 	const lastCheckedTime = lastRun ? formatLocalTime(lastRun.timestamp, timeZone) : "Not yet run";
 	const lastStatusLabel = lastRun ? formatStatusLabel(lastRun.status) : "Pending";
@@ -99,17 +103,32 @@ export function renderDashboardHtml(
 		jobTimestampToId.set(job.timestamp, job.id);
 	}
 
+	const enrichProductPricing = (product: ProductInfo) => {
+		const topCat = product.breadcrumbs[0] ?? product.category ?? "Haas Tooling";
+		const pricing = computePricingBreakdown(
+			product.sku,
+			topCat,
+			product.price,
+			priceSnapshot?.[product.sku],
+			winnersCircleDiscountPct,
+			product.source,
+		);
+		return {
+			...product,
+			...pricing,
+			formattedTime: formatLocalTime(product.discoveredAt, timeZone),
+			jobId: jobTimestampToId.get(product.discoveredAt) ?? null,
+		};
+	};
+
 	const clientPayload = {
 		timeZone,
 		jobs: jobs.map((job) => ({
 			...job,
 			formattedTime: formatLocalTime(job.timestamp, timeZone),
+			products: job.products.map(enrichProductPricing),
 		})),
-		allFinds: recentFinds.map((product) => ({
-			...product,
-			formattedTime: formatLocalTime(product.discoveredAt, timeZone),
-			jobId: jobTimestampToId.get(product.discoveredAt) ?? null,
-		})),
+		allFinds: recentFinds.map(enrichProductPricing),
 		priceChanges: priceChanges.map((change) => ({
 			...change,
 			formattedTime: formatLocalTime(change.detectedAt, timeZone),
@@ -643,6 +662,8 @@ export function renderDashboardHtml(
     }
 
     .price-cell { white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .price-stack { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .price-strike { color: var(--text-muted); text-decoration: line-through; font-weight: 400; }
     .muted { color: var(--text-muted); }
 
     .job-jump-btn {
@@ -1139,7 +1160,9 @@ export function renderDashboardHtml(
               <th>SKU</th>
               <th>Product</th>
               <th>Category</th>
-              <th>Price</th>
+              <th>Original</th>
+              <th>Sale</th>
+              <th>Winner's Circle</th>
               <th>Availability</th>
               <th>Job / Discovered</th>
             </tr>
@@ -1213,74 +1236,64 @@ export function renderDashboardHtml(
       </div>
     </section>
 
-    <section id="view-catalog" class="hidden">
-      <div class="catalog-layout">
-        <div class="detail-panel">
-          <div id="catalog-topcat-bar" class="prefix-bar">
-            <span class="prefix-label">Categories</span>
-            <span class="muted" style="font-size:12px;">Loading categories...</span>
-          </div>
-          <div class="toolbar">
-            <input id="catalog-search" class="search-input" type="search" placeholder="Search SKU, product name, or category across the full catalog..." />
-            <select id="catalog-subcat" class="cat-select" style="flex:0 1 210px;">
-              <option value="">All Subcategories</option>
-            </select>
-            <select id="catalog-prefix" class="cat-select" style="flex:0 1 135px;">
-              <option value="">All Series</option>
-            </select>
-            <select id="catalog-sort" class="cat-select" style="flex:0 1 175px;">
-              <option value="asc">SKU A → Z</option>
-              <option value="desc">SKU Z → A</option>
-              <option value="new_first">Newest Finds First</option>
-              <option value="price_asc">Price: Low → High</option>
-              <option value="price_desc">Price: High → Low</option>
-            </select>
-            <select id="catalog-limit" class="cat-select" style="flex:0 1 115px;">
-              <option value="50">50 / page</option>
-              <option value="100" selected>100 / page</option>
-              <option value="250">250 / page</option>
-            </select>
-            <div class="toolbar-meta">
-              <button id="btn-watch-current-cat" type="button" class="watch-btn hidden"></button>
-              <span id="catalog-match-count"></span>
-              <button id="catalog-clear" class="clear-btn hidden" type="button">Clear</button>
-            </div>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>SKU</th>
-                  <th>Product</th>
-                  <th>Category</th>
-                  <th>Price</th>
-                  <th>Status</th>
-                  <th>Details</th>
-                </tr>
-              </thead>
-              <tbody id="catalog-body">
-                <tr><td colspan="6" class="empty-state">Loading tracked catalog SKUs...</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="pagination-bar">
-            <span id="catalog-page-info">Page 1 of 1</span>
-            <div class="nav-controls">
-              <button id="cat-first" class="nav-btn" type="button" disabled>« First</button>
-              <button id="cat-prev" class="nav-btn" type="button" disabled>← Prev</button>
-              <button id="cat-next" class="nav-btn" type="button" disabled>Next →</button>
-              <button id="cat-last" class="nav-btn" type="button" disabled>Last »</button>
-            </div>
-          </div>
+    <section id="view-catalog" class="detail-panel hidden">
+      <div id="catalog-topcat-bar" class="prefix-bar">
+        <span class="prefix-label">Categories</span>
+        <span class="muted" style="font-size:12px;">Loading categories...</span>
+      </div>
+      <div class="toolbar">
+        <input id="catalog-search" class="search-input" type="search" placeholder="Search SKU, product name, or category across the full catalog..." />
+        <select id="catalog-subcat" class="cat-select" style="flex:0 1 210px;">
+          <option value="">All Subcategories</option>
+        </select>
+        <select id="catalog-prefix" class="cat-select" style="flex:0 1 135px;">
+          <option value="">All Series</option>
+        </select>
+        <select id="catalog-sort" class="cat-select" style="flex:0 1 185px;">
+          <option value="asc">SKU A → Z</option>
+          <option value="desc">SKU Z → A</option>
+          <option value="new_first">Newest Finds First</option>
+          <option value="savings_desc">Biggest Discount %</option>
+          <option value="price_asc">Price: Low → High</option>
+          <option value="price_desc">Price: High → Low</option>
+        </select>
+        <select id="catalog-limit" class="cat-select" style="flex:0 1 115px;">
+          <option value="50">50 / page</option>
+          <option value="100" selected>100 / page</option>
+          <option value="250">250 / page</option>
+        </select>
+        <div class="toolbar-meta">
+          <button id="btn-watch-current-cat" type="button" class="watch-btn hidden"></button>
+          <span id="catalog-match-count"></span>
+          <button id="catalog-clear" class="clear-btn hidden" type="button">Clear</button>
         </div>
-
-        <aside id="catalog-preview" class="preview-card">
-          <div class="label">Product Details</div>
-          <div class="empty-state" style="padding:28px 8px;">
-            <strong>Select any SKU to inspect</strong>
-            Click <b>Details</b> on any catalog row to view its full product description, availability, and direct link.
-          </div>
-        </aside>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>SKU</th>
+              <th>Product</th>
+              <th>Category</th>
+              <th>Original</th>
+              <th>Sale</th>
+              <th>Winner's Circle</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="catalog-body">
+            <tr><td colspan="7" class="empty-state">Loading tracked catalog SKUs...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="pagination-bar">
+        <span id="catalog-page-info">Page 1 of 1</span>
+        <div class="nav-controls">
+          <button id="cat-first" class="nav-btn" type="button" disabled>« First</button>
+          <button id="cat-prev" class="nav-btn" type="button" disabled>← Prev</button>
+          <button id="cat-next" class="nav-btn" type="button" disabled>Next →</button>
+          <button id="cat-last" class="nav-btn" type="button" disabled>Last »</button>
+        </div>
       </div>
     </section>
 
@@ -1407,7 +1420,6 @@ export function renderDashboardHtml(
       const catalogClearBtn = document.getElementById("catalog-clear");
       const catalogBody = document.getElementById("catalog-body");
       const catalogPageInfo = document.getElementById("catalog-page-info");
-      const catalogPreview = document.getElementById("catalog-preview");
       const catFirstBtn = document.getElementById("cat-first");
       const catPrevBtn = document.getElementById("cat-prev");
       const catNextBtn = document.getElementById("cat-next");
@@ -1424,10 +1436,8 @@ export function renderDashboardHtml(
         page: 1,
         limit: 100,
         totalPages: 1,
-        selectedSku: null,
         lastData: null,
       };
-      const previewCache = new Map();
       let catalogSearchTimer = null;
 
       function esc(str) {
@@ -1677,9 +1687,6 @@ export function renderDashboardHtml(
         if (activeTab === "catalog" && catalogState.lastData) {
           renderCatalogData(catalogState.lastData);
         }
-        if (catalogState.selectedSku && previewCache.has(catalogState.selectedSku)) {
-          renderPreviewCard(previewCache.get(catalogState.selectedSku));
-        }
       }
 
       function formatPrice(p) {
@@ -1690,6 +1697,42 @@ export function renderDashboardHtml(
           : num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         const prefix = !p.currency || p.currency === "USD" ? "$" : p.currency + " ";
         return prefix + formatted;
+      }
+
+      function renderPricingCells(item) {
+        const cur = item.currency || "USD";
+        const origRaw = item.originalPrice || item.price;
+        const saleRaw = item.salePrice || null;
+        const wcRaw = item.winnersCirclePrice || null;
+
+        const origFmt = origRaw ? formatPrice({ price: origRaw, currency: cur }) : "—";
+        const origCell = saleRaw
+          ? '<td class="price-cell"><span class="price-strike">' + esc(origFmt) + "</span></td>"
+          : '<td class="price-cell">' + esc(origFmt) + "</td>";
+
+        const saleCell = saleRaw
+          ? '<td class="price-cell"><span class="price-stack"><span>' +
+            esc(formatPrice({ price: saleRaw, currency: cur })) +
+            "</span>" +
+            (typeof item.saleSavingsPct === "number" && item.saleSavingsPct > 0
+              ? '<span class="pill pill-ok">-' + esc(item.saleSavingsPct.toFixed(1)) + "%</span>"
+              : "") +
+            "</span></td>"
+          : '<td class="muted">—</td>';
+
+        const wcCell = wcRaw
+          ? '<td class="price-cell"><span class="price-stack"><span>' +
+            esc(formatPrice({ price: wcRaw, currency: cur })) +
+            "</span>" +
+            (typeof item.winnersCircleSavingsPct === "number" && item.winnersCircleSavingsPct > 0
+              ? '<span class="pill pill-new">-' +
+                esc(item.winnersCircleSavingsPct.toFixed(1)) +
+                "%</span>"
+              : "") +
+            "</span></td>"
+          : '<td class="muted">—</td>';
+
+        return origCell + saleCell + wcCell;
       }
 
       function availPill(availability) {
@@ -1917,7 +1960,7 @@ export function renderDashboardHtml(
       async function fetchCatalogSkus() {
         catalogState.loading = true;
         catalogBody.innerHTML =
-          '<tr><td colspan="6" class="empty-state">Loading catalog items...</td></tr>';
+          '<tr><td colspan="7" class="empty-state">Loading catalog items...</td></tr>';
 
         const params = new URLSearchParams({
           page: String(catalogState.page),
@@ -1940,7 +1983,7 @@ export function renderDashboardHtml(
           renderCatalogData(data);
         } catch (err) {
           catalogBody.innerHTML =
-            '<tr><td colspan="6" class="empty-state"><strong>Failed to load catalog SKUs</strong>' +
+            '<tr><td colspan="7" class="empty-state"><strong>Failed to load catalog SKUs</strong>' +
             esc(err && err.message ? err.message : String(err)) +
             "</td></tr>";
         } finally {
@@ -2049,27 +2092,17 @@ export function renderDashboardHtml(
         const items = Array.isArray(data.items) ? data.items : [];
         if (items.length === 0) {
           catalogBody.innerHTML =
-            '<tr><td colspan="6" class="empty-state">No tracked catalog items match your filter.</td></tr>';
+            '<tr><td colspan="7" class="empty-state">No tracked catalog items match your filter.</td></tr>';
           return;
         }
 
         catalogBody.innerHTML = items
           .map((item) => {
-            const cached = previewCache.get(item.sku) || item.product;
-            const displayName = (cached && cached.name) || item.name;
             const breadcrumbs =
-              cached && Array.isArray(cached.breadcrumbs) && cached.breadcrumbs.length > 0
-                ? cached.breadcrumbs
-                : Array.isArray(item.breadcrumbs) && item.breadcrumbs.length > 0
-                  ? item.breadcrumbs
-                  : [item.category];
+              Array.isArray(item.breadcrumbs) && item.breadcrumbs.length > 0
+                ? item.breadcrumbs
+                : [item.category];
             const trail = breadcrumbs.join(" › ");
-            const priceObj = {
-              price: (cached && cached.price) || item.price,
-              currency: (cached && cached.currency) || item.currency,
-            };
-            const availability = (cached && cached.availability) || item.availability;
-            const isSelected = catalogState.selectedSku === item.sku;
             const newBadge = item.isNew ? ' <span class="pill pill-new">NEW</span>' : "";
             const svcBadge =
               item.topCategory === "Service Parts"
@@ -2078,165 +2111,30 @@ export function renderDashboardHtml(
 
             return (
               "<tr>" +
-              '<td><code class="sku">' +
+              '<td><div class="row-actions">' +
+              watchStarButton(item.sku, true) +
+              '<code class="sku">' +
               esc(item.sku) +
               "</code>" +
               newBadge +
               svcBadge +
-              "</td>" +
+              "</div></td>" +
               '<td><a class="prod-link" href="' +
               esc(item.url) +
               '" target="_blank" rel="noopener noreferrer">' +
-              esc(displayName) +
+              esc(item.name) +
               "</a></td>" +
               '<td class="muted">' +
               esc(trail) +
               "</td>" +
-              '<td class="price-cell">' +
-              esc(formatPrice(priceObj)) +
-              "</td>" +
+              renderPricingCells(item) +
               "<td>" +
-              availPill(availability) +
+              availPill(item.availability) +
               "</td>" +
-              '<td><div class="row-actions">' +
-              watchStarButton(item.sku, true) +
-              '<button type="button" class="action-btn' +
-              (isSelected ? " active" : "") +
-              '" data-preview-sku="' +
-              esc(item.sku) +
-              '">Details</button>' +
-              "</div></td>" +
               "</tr>"
             );
           })
           .join("");
-
-        catalogBody.querySelectorAll("[data-preview-sku]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const sku = btn.getAttribute("data-preview-sku");
-            const rowItem = items.find((i) => i.sku === sku);
-            loadSkuPreview(sku, rowItem || null);
-          });
-        });
-      }
-
-      async function loadSkuPreview(sku, rowItem) {
-        if (!sku) return;
-        catalogState.selectedSku = sku;
-        if (catalogState.lastData) {
-          catalogBody.querySelectorAll("[data-preview-sku]").forEach((el) => {
-            el.classList.toggle("active", el.getAttribute("data-preview-sku") === sku);
-          });
-        }
-
-        const existing = previewCache.get(sku) || (rowItem && rowItem.product);
-        if (existing && existing.description) {
-          previewCache.set(sku, existing);
-          renderPreviewCard(existing);
-          return;
-        }
-
-        // Show already-indexed details immediately while loading full description
-        if (rowItem) {
-          renderPreviewCard({
-            sku: rowItem.sku,
-            url: rowItem.url,
-            name: rowItem.name,
-            category: rowItem.category,
-            breadcrumbs: rowItem.breadcrumbs,
-            price: rowItem.price,
-            currency: rowItem.currency,
-            availability: rowItem.availability,
-            description: "Loading full description from haastooling.com...",
-          });
-        } else {
-          catalogPreview.innerHTML =
-            '<div class="label">Product Details</div>' +
-            '<div class="empty-state" style="padding:28px 8px;">' +
-            "<strong>Loading " +
-            esc(sku) +
-            "...</strong>" +
-            "</div>";
-        }
-
-        try {
-          const res = await fetch("/api/sku/" + encodeURIComponent(sku));
-          if (!res.ok) throw new Error("HTTP " + res.status);
-          const payload = await res.json();
-          if (!payload.product) throw new Error("No product details returned");
-          const merged = {
-            ...payload.product,
-            price: payload.product.price || (rowItem && rowItem.price) || null,
-            currency: payload.product.currency || (rowItem && rowItem.currency) || null,
-            breadcrumbs:
-              payload.product.breadcrumbs && payload.product.breadcrumbs.length > 0
-                ? payload.product.breadcrumbs
-                : (rowItem && rowItem.breadcrumbs) || [],
-          };
-          previewCache.set(sku, merged);
-          renderPreviewCard(merged);
-          if (catalogState.lastData) {
-            renderCatalogData(catalogState.lastData);
-          }
-        } catch (err) {
-          if (rowItem) {
-            renderPreviewCard({
-              sku: rowItem.sku,
-              url: rowItem.url,
-              name: rowItem.name,
-              category: rowItem.category,
-              breadcrumbs: rowItem.breadcrumbs,
-              price: rowItem.price,
-              currency: rowItem.currency,
-              availability: rowItem.availability,
-              description: null,
-            });
-          } else {
-            catalogPreview.innerHTML =
-              '<div class="label">Product Details</div>' +
-              '<div class="error-box" style="margin:12px 0 0;"><strong>Preview failed for ' +
-              esc(sku) +
-              ":</strong> " +
-              esc(err && err.message ? err.message : String(err)) +
-              "</div>";
-          }
-        }
-      }
-
-      function renderPreviewCard(p) {
-        const trail =
-          Array.isArray(p.breadcrumbs) && p.breadcrumbs.length > 0
-            ? p.breadcrumbs.join(" › ")
-            : p.category || "Haas Tooling";
-        const watched = isSkuWatched(p.sku);
-        catalogPreview.innerHTML =
-          '<div class="label">Product Details</div>' +
-          '<div style="margin-top:8px;"><code class="sku">' +
-          esc(p.sku) +
-          "</code></div>" +
-          '<h3 class="preview-title">' +
-          esc(p.name) +
-          "</h3>" +
-          '<div class="preview-trail">' +
-          esc(trail) +
-          "</div>" +
-          '<div class="preview-meta">' +
-          '<span class="price-cell" style="font-size:16px;">' +
-          esc(formatPrice(p)) +
-          "</span>" +
-          availPill(p.availability) +
-          "</div>" +
-          (p.description ? '<p class="preview-desc">' + esc(p.description) + "</p>" : "") +
-          '<button type="button" class="watch-btn watch-btn-full' +
-          (watched ? " watching" : "") +
-          '" data-watch-sku="' +
-          esc(p.sku) +
-          '">' +
-          (watched ? "★ Watching for Price Alerts" : "☆ Watch for Price Alerts") +
-          "</button>" +
-          '<a class="preview-open" href="' +
-          esc(p.url) +
-          '" target="_blank" rel="noopener noreferrer">Open on Haas Tooling ↗</a>';
       }
 
       function selectJob(jobId) {
@@ -2416,7 +2314,7 @@ export function renderDashboardHtml(
               "</div>" +
               "</div>" +
               '<div class="table-wrap"><table><thead><tr>' +
-              "<th>SKU</th><th>Product</th><th>Category</th><th>Price</th><th>Availability</th>" +
+              "<th>SKU</th><th>Product</th><th>Category</th><th>Original</th><th>Sale</th><th>Winner's Circle</th><th>Availability</th>" +
               '</tr></thead><tbody id="job-products-body">' +
               renderProductRows(filteredProducts, false) +
               "</tbody></table></div>";
@@ -2498,7 +2396,7 @@ export function renderDashboardHtml(
       }
 
       function renderProductRows(products, includeJobCol) {
-        const colSpan = includeJobCol ? 6 : 5;
+        const colSpan = includeJobCol ? 8 : 7;
         if (products.length === 0) {
           return (
             '<tr><td colspan="' +
@@ -2545,9 +2443,7 @@ export function renderDashboardHtml(
               '<td class="muted">' +
               esc(trail) +
               "</td>" +
-              '<td class="price-cell">' +
-              esc(formatPrice(p)) +
-              "</td>" +
+              renderPricingCells(p) +
               "<td>" +
               availPill(p.availability) +
               "</td>" +

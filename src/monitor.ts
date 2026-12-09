@@ -5,6 +5,7 @@ import {
 	type SitemapEntry,
 } from "./haas.ts";
 import { dispatchNotifications } from "./notify.ts";
+import { getPriceSnapshot } from "./prices.ts";
 import type {
 	CatalogCategoryDef,
 	CatalogIndex,
@@ -14,6 +15,8 @@ import type {
 	CategoryCount,
 	CheckOptions,
 	CompactCatalogRecord,
+	PriceSnapshotEntry,
+	PricingBreakdown,
 	ProductInfo,
 	RunSummary,
 	SkuPrefixCount,
@@ -530,15 +533,94 @@ export interface QuerySkusOptions {
 	sort?: CatalogSort;
 }
 
+export function isWinnersCircleEligible(sku: string, topCategory: string, source?: string): boolean {
+	if (source === "service-part") return false;
+	if (topCategory.toLowerCase() === "service parts") return false;
+	if (topCategory.toLowerCase() === "winner's circle") return false;
+	const upper = sku.toUpperCase();
+	if (upper.startsWith("93-") || upper.startsWith("WC-") || upper === "WINNERS_CIRCLE") {
+		return false;
+	}
+	return true;
+}
+
+export function computePricingBreakdown(
+	sku: string,
+	topCategory: string,
+	fallbackPrice: string | null,
+	snapshotEntry: PriceSnapshotEntry | null | undefined,
+	winnersCircleDiscountPct: number,
+	source?: string,
+): PricingBreakdown {
+	let origNum: number | null = null;
+	let saleNum: number | null = null;
+
+	if (snapshotEntry) {
+		const [eff, reg, onSale] = snapshotEntry;
+		if (reg > 0) {
+			origNum = reg;
+			if (onSale === 1 && eff > 0 && eff < reg) {
+				saleNum = eff;
+			}
+		} else if (eff > 0) {
+			origNum = eff;
+		}
+	} else if (fallbackPrice) {
+		const parsed = Number.parseFloat(fallbackPrice);
+		if (!Number.isNaN(parsed) && parsed > 0) {
+			origNum = parsed;
+		}
+	}
+
+	if (origNum === null) {
+		return {
+			originalPrice: null,
+			salePrice: null,
+			saleSavingsPct: null,
+			winnersCirclePrice: null,
+			winnersCircleSavingsPct: null,
+		};
+	}
+
+	const saleSavingsPct =
+		saleNum !== null && origNum > 0
+			? Math.round(((origNum - saleNum) / origNum) * 1000) / 10
+			: null;
+
+	const activePrice = saleNum ?? origNum;
+	const wcPct = Math.max(0, Math.min(90, winnersCircleDiscountPct));
+	const eligible = wcPct > 0 && isWinnersCircleEligible(sku, topCategory, source);
+	const wcNum = eligible ? Math.round(activePrice * (1 - wcPct / 100) * 100) / 100 : null;
+	const winnersCircleSavingsPct =
+		wcNum !== null && origNum > 0
+			? Math.round(((origNum - wcNum) / origNum) * 1000) / 10
+			: null;
+
+	return {
+		originalPrice: origNum.toFixed(2),
+		salePrice: saleNum !== null ? saleNum.toFixed(2) : null,
+		saleSavingsPct,
+		winnersCirclePrice: wcNum !== null ? wcNum.toFixed(2) : null,
+		winnersCircleSavingsPct,
+	};
+}
+
+export function parseWinnersCircleDiscountPct(raw: string | undefined): number {
+	const parsed = Number.parseFloat(raw ?? "10");
+	return Number.isNaN(parsed) ? 10 : parsed;
+}
+
 export async function queryTrackedSkus(
 	env: Env,
 	options: QuerySkusOptions = {},
 ): Promise<CatalogSkusPage> {
-	const [allSkus, recentFinds, catalogIndex] = await Promise.all([
+	const [allSkus, recentFinds, catalogIndex, priceSnapshot] = await Promise.all([
 		getTrackedSkus(env),
 		getRecentFinds(env),
 		getCatalogIndex(env),
+		getPriceSnapshot(env),
 	]);
+	const wcDiscountPct = parseWinnersCircleDiscountPct(env.WINNERS_CIRCLE_DISCOUNT_PCT);
 
 	const recentBySku = new Map<string, ProductInfo>();
 	for (const prod of recentFinds) {
@@ -565,6 +647,7 @@ export async function queryTrackedSkus(
 
 		const recent = recentBySku.get(sku) ?? null;
 		const indexed = indexBySku.get(sku) ?? null;
+		const snapshotEntry = priceSnapshot?.[sku] ?? null;
 		const catDef =
 			indexed && indexed.ci >= 0 && indexed.ci < indexCategories.length
 				? indexCategories[indexed.ci]
@@ -574,7 +657,7 @@ export async function queryTrackedSkus(
 		let category = "Uncategorized";
 		let topCategory = "Uncategorized";
 		let breadcrumbs: string[] = [];
-		let price: string | null = null;
+		let fallbackPrice: string | null = null;
 		let currency: string | null = null;
 		let availability: string | null = null;
 
@@ -587,7 +670,7 @@ export async function queryTrackedSkus(
 					: catDef?.trail ?? (recent.category ? [recent.category] : []);
 			category = recent.category || catDef?.name || "Haas Tooling";
 			topCategory = breadcrumbs[0] || catDef?.topCategory || category;
-			price = recent.price ?? indexed?.p ?? null;
+			fallbackPrice = recent.price ?? indexed?.p ?? null;
 			currency = recent.currency ?? indexed?.u ?? null;
 			availability = recent.availability ?? indexed?.a ?? null;
 		} else if (indexed) {
@@ -596,10 +679,20 @@ export async function queryTrackedSkus(
 			breadcrumbs = catDef ? catDef.trail : [];
 			category = catDef ? catDef.name : "Haas Tooling";
 			topCategory = catDef ? catDef.topCategory : category;
-			price = indexed.p;
+			fallbackPrice = indexed.p;
 			currency = indexed.u;
 			availability = indexed.a;
 		}
+
+		const pricing = computePricingBreakdown(
+			sku,
+			topCategory,
+			fallbackPrice,
+			snapshotEntry,
+			wcDiscountPct,
+			recent?.source,
+		);
+		const activePrice = pricing.salePrice ?? pricing.originalPrice;
 
 		topCategoryCounts.set(topCategory, (topCategoryCounts.get(topCategory) ?? 0) + 1);
 
@@ -612,7 +705,12 @@ export async function queryTrackedSkus(
 			category,
 			topCategory,
 			breadcrumbs,
-			price,
+			price: activePrice,
+			originalPrice: pricing.originalPrice,
+			salePrice: pricing.salePrice,
+			saleSavingsPct: pricing.saleSavingsPct,
+			winnersCirclePrice: pricing.winnersCirclePrice,
+			winnersCircleSavingsPct: pricing.winnersCircleSavingsPct,
 			currency,
 			availability,
 			product: recent,
@@ -628,7 +726,14 @@ export async function queryTrackedSkus(
 	const query = (options.query ?? "").trim();
 	const queryLower = query.toLowerCase();
 
-	const validSorts = new Set<CatalogSort>(["asc", "desc", "new_first", "price_asc", "price_desc"]);
+	const validSorts = new Set<CatalogSort>([
+		"asc",
+		"desc",
+		"new_first",
+		"price_asc",
+		"price_desc",
+		"savings_desc",
+	]);
 	const sort: CatalogSort = options.sort && validSorts.has(options.sort) ? options.sort : "asc";
 
 	// Build subcategory list scoped to selected topCategory (if any)
@@ -694,6 +799,13 @@ export async function queryTrackedSkus(
 	filtered.sort((a, b) => {
 		if (sort === "new_first") {
 			if (a.isNew !== b.isNew) return a.isNew ? -1 : 1;
+		} else if (sort === "savings_desc") {
+			const sa = a.saleSavingsPct ?? -1;
+			const sb = b.saleSavingsPct ?? -1;
+			if (sa !== sb) return sb - sa;
+			const wa = a.winnersCircleSavingsPct ?? -1;
+			const wb = b.winnersCircleSavingsPct ?? -1;
+			if (wa !== wb) return wb - wa;
 		} else if (sort === "price_asc" || sort === "price_desc") {
 			const pa = parsePriceNum(a.price);
 			const pb = parsePriceNum(b.price);

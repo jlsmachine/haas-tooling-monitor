@@ -86,6 +86,14 @@ export interface CatalogIndex {
 	items: CompactCatalogRecord[];
 }
 
+export interface PricingBreakdown {
+	originalPrice: string | null;
+	salePrice: string | null;
+	saleSavingsPct: number | null;
+	winnersCirclePrice: string | null;
+	winnersCircleSavingsPct: number | null;
+}
+
 export interface CatalogSkuItem {
 	sku: string;
 	prefix: string;
@@ -96,12 +104,17 @@ export interface CatalogSkuItem {
 	topCategory: string;
 	breadcrumbs: string[];
 	price: string | null;
+	originalPrice: string | null;
+	salePrice: string | null;
+	saleSavingsPct: number | null;
+	winnersCirclePrice: string | null;
+	winnersCircleSavingsPct: number | null;
 	currency: string | null;
 	availability: string | null;
 	product: ProductInfo | null;
 }
 
-export type CatalogSort = "asc" | "desc" | "new_first" | "price_asc" | "price_desc";
+export type CatalogSort = "asc" | "desc" | "new_first" | "price_asc" | "price_desc" | "savings_desc";
 
 export interface CatalogSkusPage {
 	total: number;

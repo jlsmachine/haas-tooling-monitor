@@ -6,6 +6,7 @@ import {
 	parseProductHtml,
 } from "../src/haas.ts";
 import {
+	computePricingBreakdown,
 	getJobHistory,
 	KV_CATALOG_INDEX,
 	KV_JOB_HISTORY,
@@ -23,6 +24,7 @@ import {
 	KV_PRICE_SWEEP_STATE,
 	KV_PRICE_WATCHLIST,
 	runPriceSweepStep,
+	savePriceSnapshot,
 	savePriceWatchlist,
 } from "../src/prices.ts";
 import { shouldRunAtLocalHour } from "../src/schedule.ts";
@@ -360,6 +362,49 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 		);
 		await env.CATALOG_KV.put(KV_RECENT_FINDS, JSON.stringify([sampleProduct]));
 		await saveCatalogIndex(env, catalogIndex);
+		await savePriceSnapshot(env, {
+			"03-0001": [45.0, 45.0, 0],
+			"03-0002": [68.0, 85.0, 1],
+			"05-0909": [12999.95, 12999.95, 0],
+			"09-1268": [116.97, 122.95, 1],
+		});
+
+		// Verify exact Sale & Winner's Circle % savings vs original price ($122.95 -> $116.97 -> $105.27)
+		const exactCheck = computePricingBreakdown(
+			"09-1268",
+			"Shop Support",
+			null,
+			[116.97, 122.95, 1],
+			10,
+		);
+		expect(exactCheck).toEqual({
+			originalPrice: "122.95",
+			salePrice: "116.97",
+			saleSavingsPct: 4.9,
+			winnersCirclePrice: "105.27",
+			winnersCircleSavingsPct: 14.4,
+		});
+
+		// Service parts do not receive Winner's Circle discount
+		const svcCheck = computePricingBreakdown(
+			"93-9136",
+			"Service Parts",
+			"49.95",
+			[49.95, 49.95, 0],
+			10,
+			"service-part",
+		);
+		expect(svcCheck.winnersCirclePrice).toBeNull();
+
+		const savingsRes = await SELF.fetch("https://example.com/api/skus?sort=savings_desc");
+		expect(savingsRes.status).toBe(200);
+		const savingsData = (await savingsRes.json()) as CatalogSkusPage;
+		expect(savingsData.items[0]?.sku).toBe("03-0002");
+		expect(savingsData.items[0]?.originalPrice).toBe("85.00");
+		expect(savingsData.items[0]?.salePrice).toBe("68.00");
+		expect(savingsData.items[0]?.saleSavingsPct).toBe(20);
+		expect(savingsData.items[0]?.winnersCirclePrice).toBe("61.20");
+		expect(savingsData.items[0]?.winnersCircleSavingsPct).toBe(28);
 
 		const allRes = await SELF.fetch("https://example.com/api/skus?sort=price_desc");
 		expect(allRes.status).toBe(200);
@@ -562,12 +607,14 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 		const authMissing = await SELF.fetch("https://example.com/api/auth/verify", { method: "POST" });
 		expect(authMissing.status).toBe(503);
 
-		// Verify dashboard renders Price Changes tab, Watchlist Manager, and Unlock modal
+		// Verify dashboard renders Price Changes tab, Watchlist Manager, Unlock modal, Winner's Circle column, and no Product Details panel
 		const dashHtml = await (await SELF.fetch("https://example.com/")).text();
 		expect(dashHtml).toContain("Price Changes");
 		expect(dashHtml).toContain("5499.97");
 		expect(dashHtml).toContain('id="unlock-modal"');
 		expect(dashHtml).toContain('id="wl-skus-chips"');
+		expect(dashHtml).toContain("Winner's Circle");
+		expect(dashHtml).not.toContain('id="catalog-preview"');
 	});
 
 	it("protects POST /api/check when ADMIN_TOKEN is missing", async () => {

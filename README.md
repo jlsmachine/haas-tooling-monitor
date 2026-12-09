@@ -91,6 +91,7 @@ npx cf deploy --secrets-file .secrets.json
 | `CATEGORY_FILTER` | `cloudflare.config.ts` | Optional comma-separated keyword/category filter (e.g. `"End Mills,Workholding"`). Empty = all products |
 | `PRICE_ALERT_CATEGORIES` | `cloudflare.config.ts` | Optional comma-separated categories to limit price-change notifications (empty = all changes, unless KV watchlist is set) |
 | `PRICE_ALERT_SKUS` | `cloudflare.config.ts` | Optional comma-separated SKUs to limit price-change notifications |
+| `WINNERS_CIRCLE_DISCOUNT_PCT` | `cloudflare.config.ts` | Extra Winner's Circle discount percentage displayed on eligible tooling items (default: `"10"`) |
 | `INCLUDE_SERVICE_PARTS` | `cloudflare.config.ts` | Enabled (`"true"`) by default to also monitor Haas Service Parts (`hpecomm-svc`) alongside tooling |
 
 ---

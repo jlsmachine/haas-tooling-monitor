@@ -3,6 +3,7 @@ import {
 	getLastRun,
 	getRecentFinds,
 	lookupTrackedSku,
+	parseWinnersCircleDiscountPct,
 	queryTrackedSkus,
 	runMonitorCheck,
 	saveCatalogIndex,
@@ -11,6 +12,7 @@ import { dispatchNotifications, dispatchPriceChangeNotifications } from "./notif
 import {
 	getLastPriceRun,
 	getPriceChanges,
+	getPriceSnapshot,
 	getPriceWatchlist,
 	KV_LAST_PRICE_RUN,
 	runPriceSweepStep,
@@ -52,7 +54,7 @@ export default {
 			const url = new URL(request.url);
 
 			if (request.method === "GET" && url.pathname === "/") {
-				const [lastRun, jobs, recentFinds, lastPriceRun, priceChanges, watchlist] =
+				const [lastRun, jobs, recentFinds, lastPriceRun, priceChanges, watchlist, priceSnapshot] =
 					await Promise.all([
 						getLastRun(env),
 						getJobHistory(env),
@@ -60,6 +62,7 @@ export default {
 						getLastPriceRun(env),
 						getPriceChanges(env),
 						getPriceWatchlist(env),
+						getPriceSnapshot(env),
 					]);
 				const html = renderDashboardHtml(
 					lastRun,
@@ -70,6 +73,8 @@ export default {
 					lastPriceRun,
 					priceChanges,
 					watchlist,
+					priceSnapshot,
+					parseWinnersCircleDiscountPct(env.WINNERS_CIRCLE_DISCOUNT_PCT),
 				);
 				return new Response(html, {
 					headers: { "Content-Type": "text/html; charset=utf-8" },
@@ -304,6 +309,7 @@ export default {
 					"new_first",
 					"price_asc",
 					"price_desc",
+					"savings_desc",
 				]);
 				const sort: CatalogSort =
 					sortParam && allowedSorts.has(sortParam) ? sortParam : "asc";
