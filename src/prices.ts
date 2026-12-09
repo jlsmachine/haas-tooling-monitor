@@ -128,7 +128,31 @@ export async function savePriceWatchlist(
 		updatedAt: new Date().toISOString(),
 	};
 	await env.CATALOG_KV.put(KV_PRICE_WATCHLIST, JSON.stringify(cleaned));
-	return cleaned;
+
+	// Recompute `watched` flags on already-logged price changes so dashboard filters update immediately
+	const [effectiveWatchlist, existingChanges] = await Promise.all([
+		getPriceWatchlist(env),
+		getPriceChanges(env),
+	]);
+	if (existingChanges.length > 0) {
+		const watchedSkuSet = new Set(effectiveWatchlist.skus.map((s) => s.toLowerCase()));
+		const watchedCatTerms = effectiveWatchlist.categories.map((c) => c.toLowerCase());
+		const refreshed = existingChanges.map((c) => ({
+			...c,
+			watched: matchesWatchlist(
+				c.sku,
+				c.name,
+				c.category,
+				c.topCategory,
+				c.breadcrumbs,
+				watchedSkuSet,
+				watchedCatTerms,
+			),
+		}));
+		await env.CATALOG_KV.put(KV_PRICE_CHANGES, JSON.stringify(refreshed));
+	}
+
+	return effectiveWatchlist;
 }
 
 /**

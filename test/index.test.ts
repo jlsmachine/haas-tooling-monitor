@@ -552,10 +552,22 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 		const watchedJson = (await watchedRes.json()) as { count: number };
 		expect(watchedJson.count).toBe(1);
 
-		// Verify dashboard renders Price Changes tab
+		// Updating watchlist refreshes `watched` flags on existing logged price changes immediately
+		await savePriceWatchlist(testEnv, ["09-0020", "03-0001"], []);
+		const watchedAfterRes = await SELF.fetch("https://example.com/api/price-changes?watchedOnly=true");
+		const watchedAfterJson = (await watchedAfterRes.json()) as { count: number };
+		expect(watchedAfterJson.count).toBe(2);
+
+		// Verify /api/auth/verify enforces ADMIN_TOKEN
+		const authMissing = await SELF.fetch("https://example.com/api/auth/verify", { method: "POST" });
+		expect(authMissing.status).toBe(503);
+
+		// Verify dashboard renders Price Changes tab, Watchlist Manager, and Unlock modal
 		const dashHtml = await (await SELF.fetch("https://example.com/")).text();
 		expect(dashHtml).toContain("Price Changes");
 		expect(dashHtml).toContain("5499.97");
+		expect(dashHtml).toContain('id="unlock-modal"');
+		expect(dashHtml).toContain('id="wl-skus-chips"');
 	});
 
 	it("protects POST /api/check when ADMIN_TOKEN is missing", async () => {

@@ -140,6 +140,24 @@ export default {
 				});
 			}
 
+			if (request.method === "POST" && url.pathname === "/api/auth/verify") {
+				const adminToken = getOptionalVar(env, "ADMIN_TOKEN");
+				if (!adminToken) {
+					return Response.json(
+						{ error: "ADMIN_TOKEN secret is not configured on this Worker." },
+						{ status: 503 },
+					);
+				}
+				const authorized = await verifyBearerToken(
+					request.headers.get("Authorization"),
+					adminToken,
+				);
+				if (!authorized) {
+					return Response.json({ error: "Invalid token" }, { status: 401 });
+				}
+				return Response.json({ ok: true });
+			}
+
 			if (request.method === "GET" && url.pathname === "/api/watchlist") {
 				const watchlist = await getPriceWatchlist(env);
 				return Response.json({ watchlist });

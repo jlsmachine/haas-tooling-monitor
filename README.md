@@ -13,7 +13,7 @@ A lightweight Cloudflare Worker that monitors [haastooling.com](https://www.haas
   - **Windows Desktop Toast Notifications** via [scripts/windows-notifier.ps1](scripts/windows-notifier.ps1) and Task Scheduler
 - **Daily Price-Change Monitoring:** Streams all ~11,000 catalog prices in lightweight chunks between **7:05–7:55 AM Eastern** (finishing right before the 8:00 AM check), tracking price drops, new sales, ended sales, and price increases on the dashboard—with an optional SKU/category watchlist filter for alerts.
 - **Built-In Dashboard & Feeds:**
-  - `GET /` — Interactive dark-themed dashboard with **Tracked Jobs**, **All Finds**, **Price Changes** (`#prices`), and **Catalog SKUs** (`#catalog`) tabs
+  - `GET /` — Interactive dark-themed dashboard with **Tracked Jobs**, **All Finds**, **Price Changes** (`#prices`, including the interactive Watchlist Manager + Unlock with `ADMIN_TOKEN`), and **Catalog SKUs** (`#catalog`, with 1-click `☆` watch buttons on every SKU & category) tabs
   - `GET /api/jobs` & `GET /api/jobs/:id` — JSON API for tracked notable jobs and per-job product lists
   - `GET /api/price-changes` & `GET /api/watchlist` (`PUT /api/watchlist` with `ADMIN_TOKEN`) — Tracked price changes and optional alert watchlist
   - `POST /api/price-check` — Admin endpoint to run a price sweep step, seed baseline (`?seed=true`), or send a sample price alert (`?testNotify=true`)

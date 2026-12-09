@@ -810,6 +810,225 @@ export function renderDashboardHtml(
       color: var(--text-muted);
     }
 
+    /* Watchlist Controls & Unlock Modal */
+    .watch-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+      transition: all 0.12s;
+    }
+    .watch-btn:hover { color: var(--text); border-color: var(--border-strong); }
+    .watch-btn.watching {
+      background: var(--warn-soft);
+      border-color: rgba(245, 158, 11, 0.5);
+      color: var(--warn-text);
+    }
+    .watch-btn-full {
+      width: 100%;
+      justify-content: center;
+      padding: 8px 12px;
+      margin-bottom: 8px;
+    }
+
+    .unlock-btn {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 6px 11px;
+      border-radius: 7px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .unlock-btn:hover { border-color: var(--accent-text); background: var(--surface-2); }
+    .unlock-btn.unlocked {
+      border-color: rgba(34, 197, 94, 0.45);
+      background: var(--ok-soft);
+      color: var(--ok-text);
+    }
+
+    .watchlist-box {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(18, 18, 21, 0.9);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .watchlist-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .watchlist-mode {
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .watchlist-mode strong { color: var(--text); }
+    .watchlist-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 12px;
+    }
+    .watchlist-col {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .watchlist-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      min-height: 24px;
+    }
+    .wl-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--warn-soft);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      color: var(--warn-text);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .wl-chip button {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: inherit;
+      font-size: 14px;
+      line-height: 1;
+      cursor: pointer;
+      padding: 0 2px;
+      opacity: 0.8;
+    }
+    .wl-chip button:hover { opacity: 1; }
+    .wl-form {
+      display: flex;
+      gap: 6px;
+      margin-top: auto;
+    }
+    .wl-form input {
+      flex: 1;
+      min-width: 0;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      color: var(--text);
+      font: inherit;
+      font-size: 12px;
+      padding: 6px 9px;
+      outline: none;
+    }
+    .wl-form input:focus { border-color: var(--accent-text); }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 1000;
+    }
+    .modal-card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      padding: 20px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+    }
+    .modal-card h3 { margin: 0 0 6px; font-size: 17px; }
+    .modal-card p { margin: 0 0 14px; font-size: 13px; color: var(--text-muted); }
+    .modal-input {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+      padding: 9px 11px;
+      margin-bottom: 10px;
+      outline: none;
+    }
+    .modal-input:focus { border-color: var(--accent-text); }
+    .modal-check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 14px;
+      cursor: pointer;
+    }
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .modal-error {
+      font-size: 12px;
+      color: var(--err-text);
+      margin-bottom: 10px;
+    }
+    .btn-primary {
+      appearance: none;
+      border: none;
+      background: var(--accent);
+      color: #ffffff;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .btn-primary:hover { opacity: 0.92; }
+
+    .toast-notice {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+      z-index: 1100;
+    }
+
     .hidden { display: none !important; }
   </style>
 </head>
@@ -824,6 +1043,9 @@ export function renderDashboardHtml(
         <h1>Haas Tooling New Product Monitor</h1>
       </div>
       <div class="links">
+        <button id="btn-unlock-watchlist" type="button" class="unlock-btn" title="Unlock watchlist editing with your ADMIN_TOKEN">
+          🔒 Unlock Watchlist
+        </button>
         <a href="/api/jobs">Jobs JSON</a>
         <a href="/api/skus">SKUs JSON</a>
         <a href="/api/price-changes">Prices JSON</a>
@@ -928,6 +1150,32 @@ export function renderDashboardHtml(
     </section>
 
     <section id="view-prices" class="detail-panel hidden">
+      <div class="watchlist-box">
+        <div class="watchlist-header">
+          <div id="watchlist-mode-text" class="watchlist-mode"></div>
+          <div class="nav-controls">
+            <button id="btn-clear-watchlist" type="button" class="clear-btn hidden">Clear Watchlist</button>
+          </div>
+        </div>
+        <div class="watchlist-grid">
+          <div class="watchlist-col">
+            <div class="label">Watched SKUs</div>
+            <div id="wl-skus-chips" class="watchlist-chips"></div>
+            <form id="wl-add-sku-form" class="wl-form">
+              <input id="wl-sku-input" type="text" placeholder="Add SKU (e.g. 09-0020)..." />
+              <button type="submit" class="action-btn">+ Watch</button>
+            </form>
+          </div>
+          <div class="watchlist-col">
+            <div class="label">Watched Categories</div>
+            <div id="wl-cats-chips" class="watchlist-chips"></div>
+            <form id="wl-add-cat-form" class="wl-form">
+              <input id="wl-cat-input" type="text" placeholder="Add category (e.g. Steady Rests, Service Parts)..." />
+              <button type="submit" class="action-btn">+ Watch</button>
+            </form>
+          </div>
+        </div>
+      </div>
       <div id="prices-meta-bar" class="prefix-bar" style="justify-content:space-between;">
         <div class="filter-pills">
           <button class="filter-pill active" type="button" data-price-filter="all">All Changes</button>
@@ -993,6 +1241,7 @@ export function renderDashboardHtml(
               <option value="250">250 / page</option>
             </select>
             <div class="toolbar-meta">
+              <button id="btn-watch-current-cat" type="button" class="watch-btn hidden"></button>
               <span id="catalog-match-count"></span>
               <button id="catalog-clear" class="clear-btn hidden" type="button">Clear</button>
             </div>
@@ -1042,6 +1291,26 @@ export function renderDashboardHtml(
     </noscript>
   </div>
 
+  <div id="unlock-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="unlock-modal-title">
+    <div class="modal-card">
+      <h3 id="unlock-modal-title">Unlock Watchlist Editing</h3>
+      <p>Enter your Worker <code>ADMIN_TOKEN</code> once to star SKUs and categories for price-change alerts directly from the dashboard.</p>
+      <form id="unlock-form">
+        <input id="unlock-token-input" class="modal-input" type="password" placeholder="Paste ADMIN_TOKEN..." autocomplete="current-password" required />
+        <label class="modal-check">
+          <input id="unlock-remember" type="checkbox" checked />
+          Remember token on this browser (localStorage)
+        </label>
+        <div id="unlock-error" class="modal-error hidden"></div>
+        <div class="modal-actions">
+          <button id="unlock-cancel" type="button" class="nav-btn">Cancel</button>
+          <button id="unlock-submit" type="submit" class="btn-primary">Unlock</button>
+        </div>
+      </form>
+    </div>
+  </div>
+  <div id="toast-notice" class="toast-notice hidden"></div>
+
   <script id="dashboard-data" type="application/json">${safeJsonForScript(clientPayload)}</script>
   <script>
     (() => {
@@ -1051,7 +1320,26 @@ export function renderDashboardHtml(
       const allFinds = Array.isArray(state.allFinds) ? state.allFinds : [];
       const allPriceChanges = Array.isArray(state.priceChanges) ? state.priceChanges : [];
       const lastPriceRun = state.lastPriceRun || null;
-      const watchlist = state.watchlist || { skus: [], categories: [] };
+      let watchlist = {
+        skus: Array.isArray(state.watchlist && state.watchlist.skus) ? [...state.watchlist.skus] : [],
+        categories: Array.isArray(state.watchlist && state.watchlist.categories)
+          ? [...state.watchlist.categories]
+          : [],
+        updatedAt: (state.watchlist && state.watchlist.updatedAt) || "",
+      };
+
+      const TOKEN_STORAGE_KEY = "haas_monitor_admin_token";
+      let adminToken = "";
+      try {
+        adminToken =
+          window.localStorage.getItem(TOKEN_STORAGE_KEY) ||
+          window.sessionStorage.getItem(TOKEN_STORAGE_KEY) ||
+          "";
+      } catch {
+        adminToken = "";
+      }
+      let pendingWatchAction = null;
+      let toastTimer = null;
 
       let activeTab = "jobs";
       let statusFilter = "all";
@@ -1081,6 +1369,24 @@ export function renderDashboardHtml(
       const pricesMatchCount = document.getElementById("prices-match-count");
       const pricesClearBtn = document.getElementById("prices-clear");
       const pricesBody = document.getElementById("prices-body");
+      const btnUnlockWatchlist = document.getElementById("btn-unlock-watchlist");
+      const btnWatchCurrentCat = document.getElementById("btn-watch-current-cat");
+      const watchlistModeText = document.getElementById("watchlist-mode-text");
+      const btnClearWatchlist = document.getElementById("btn-clear-watchlist");
+      const wlSkusChips = document.getElementById("wl-skus-chips");
+      const wlCatsChips = document.getElementById("wl-cats-chips");
+      const wlAddSkuForm = document.getElementById("wl-add-sku-form");
+      const wlSkuInput = document.getElementById("wl-sku-input");
+      const wlAddCatForm = document.getElementById("wl-add-cat-form");
+      const wlCatInput = document.getElementById("wl-cat-input");
+      const unlockModal = document.getElementById("unlock-modal");
+      const unlockForm = document.getElementById("unlock-form");
+      const unlockTokenInput = document.getElementById("unlock-token-input");
+      const unlockRemember = document.getElementById("unlock-remember");
+      const unlockError = document.getElementById("unlock-error");
+      const unlockCancel = document.getElementById("unlock-cancel");
+      const unlockSubmit = document.getElementById("unlock-submit");
+      const toastNotice = document.getElementById("toast-notice");
       const timelineList = document.getElementById("timeline-list");
       const timelineCount = document.getElementById("timeline-count");
       const jobDetail = document.getElementById("job-detail");
@@ -1131,6 +1437,249 @@ export function renderDashboardHtml(
           .replace(/>/g, "&gt;")
           .replace(/"/g, "&quot;")
           .replace(/'/g, "&#39;");
+      }
+
+      function showToast(msg) {
+        if (!toastNotice) return;
+        toastNotice.textContent = msg;
+        toastNotice.classList.remove("hidden");
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastNotice.classList.add("hidden"), 2800);
+      }
+
+      function isSkuWatched(sku) {
+        const lower = String(sku || "").toLowerCase();
+        return watchlist.skus.some((s) => s.toLowerCase() === lower);
+      }
+
+      function isCategoryWatched(cat) {
+        const lower = String(cat || "").toLowerCase();
+        return watchlist.categories.some((c) => c.toLowerCase() === lower);
+      }
+
+      function matchesCurrentWatchlist(item) {
+        if (isSkuWatched(item.sku)) return true;
+        if (watchlist.categories.length === 0) return false;
+        const hay = [
+          item.name || "",
+          item.category || "",
+          item.topCategory || "",
+          ...(Array.isArray(item.breadcrumbs) ? item.breadcrumbs : []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        return watchlist.categories.some((term) => hay.includes(term.toLowerCase()));
+      }
+
+      function watchStarButton(sku, compact) {
+        const watched = isSkuWatched(sku);
+        const label = compact ? (watched ? "★" : "☆") : watched ? "★ Watching" : "☆ Watch";
+        const title = watched
+          ? "Remove " + sku + " from price-change watchlist"
+          : "Watch " + sku + " for price-change alerts";
+        return (
+          '<button type="button" class="watch-btn' +
+          (watched ? " watching" : "") +
+          '" data-watch-sku="' +
+          esc(sku) +
+          '" title="' +
+          esc(title) +
+          '">' +
+          label +
+          "</button>"
+        );
+      }
+
+      function updateUnlockButtonUi() {
+        if (!btnUnlockWatchlist) return;
+        const totalWl = watchlist.skus.length + watchlist.categories.length;
+        if (adminToken) {
+          btnUnlockWatchlist.classList.add("unlocked");
+          btnUnlockWatchlist.textContent =
+            "🔓 Watchlist Unlocked" + (totalWl > 0 ? " (" + totalWl + ")" : "");
+          btnUnlockWatchlist.title = "Click to lock watchlist editing on this browser";
+        } else {
+          btnUnlockWatchlist.classList.remove("unlocked");
+          btnUnlockWatchlist.textContent =
+            "🔒 Unlock Watchlist" + (totalWl > 0 ? " (" + totalWl + ")" : "");
+          btnUnlockWatchlist.title = "Unlock watchlist editing with your ADMIN_TOKEN";
+        }
+      }
+
+      function openUnlockModal(afterUnlock) {
+        pendingWatchAction = afterUnlock || null;
+        unlockError.classList.add("hidden");
+        unlockError.textContent = "";
+        unlockTokenInput.value = "";
+        unlockModal.classList.remove("hidden");
+        setTimeout(() => unlockTokenInput.focus(), 20);
+      }
+
+      function closeUnlockModal() {
+        unlockModal.classList.add("hidden");
+        pendingWatchAction = null;
+      }
+
+      async function persistWatchlist(nextSkus, nextCats, successMsg) {
+        if (!adminToken) {
+          openUnlockModal(() => persistWatchlist(nextSkus, nextCats, successMsg));
+          return;
+        }
+        try {
+          const res = await fetch("/api/watchlist", {
+            method: "PUT",
+            headers: {
+              Authorization: "Bearer " + adminToken,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ skus: nextSkus, categories: nextCats }),
+          });
+          if (res.status === 401) {
+            adminToken = "";
+            try {
+              window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+              window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+            } catch {}
+            updateUnlockButtonUi();
+            openUnlockModal(() => persistWatchlist(nextSkus, nextCats, successMsg));
+            showToast("Session expired — please re-enter your ADMIN_TOKEN.");
+            return;
+          }
+          if (!res.ok) {
+            const errJson = await res.json().catch(() => ({}));
+            throw new Error(errJson.error || "HTTP " + res.status);
+          }
+          const data = await res.json();
+          watchlist = data.watchlist || { skus: nextSkus, categories: nextCats, updatedAt: "" };
+          for (const pc of allPriceChanges) {
+            pc.watched = matchesCurrentWatchlist(pc);
+          }
+          refreshAllWatchUi();
+          if (successMsg) showToast(successMsg);
+        } catch (err) {
+          showToast("Failed to update watchlist: " + (err && err.message ? err.message : String(err)));
+        }
+      }
+
+      function toggleWatchSku(sku) {
+        const clean = String(sku || "").trim();
+        if (!clean) return;
+        const exists = isSkuWatched(clean);
+        const nextSkus = exists
+          ? watchlist.skus.filter((s) => s.toLowerCase() !== clean.toLowerCase())
+          : [...watchlist.skus, clean];
+        persistWatchlist(
+          nextSkus,
+          watchlist.categories,
+          exists ? "Removed " + clean + " from watchlist" : "Watching " + clean + " for price alerts",
+        );
+      }
+
+      function toggleWatchCategory(cat) {
+        const clean = String(cat || "").trim();
+        if (!clean) return;
+        const exists = isCategoryWatched(clean);
+        const nextCats = exists
+          ? watchlist.categories.filter((c) => c.toLowerCase() !== clean.toLowerCase())
+          : [...watchlist.categories, clean];
+        persistWatchlist(
+          watchlist.skus,
+          nextCats,
+          exists
+            ? 'Removed category "' + clean + '" from watchlist'
+            : 'Watching category "' + clean + '" for price alerts',
+        );
+      }
+
+      function renderWatchlistPanel() {
+        const skuCount = watchlist.skus.length;
+        const catCount = watchlist.categories.length;
+        const total = skuCount + catCount;
+
+        if (watchlistModeText) {
+          watchlistModeText.innerHTML =
+            total === 0
+              ? "<strong>Alert Mode: All Catalog Price Changes</strong> — star any SKU or add a category below to narrow notifications."
+              : "<strong>Alert Mode: Watched Only</strong> (" +
+                skuCount +
+                " SKU" +
+                (skuCount === 1 ? "" : "s") +
+                ", " +
+                catCount +
+                " categor" +
+                (catCount === 1 ? "y" : "ies") +
+                ") — all catalog changes still appear in the table below.";
+        }
+        if (btnClearWatchlist) {
+          btnClearWatchlist.classList.toggle("hidden", total === 0);
+        }
+
+        if (wlSkusChips) {
+          wlSkusChips.innerHTML =
+            skuCount === 0
+              ? '<span class="muted" style="font-size:12px;">No specific SKUs watched yet. Click ☆ Watch on any SKU across the dashboard.</span>'
+              : watchlist.skus
+                  .map(
+                    (s) =>
+                      '<span class="wl-chip"><code>' +
+                      esc(s) +
+                      '</code><button type="button" data-watch-sku="' +
+                      esc(s) +
+                      '" title="Remove ' +
+                      esc(s) +
+                      '">×</button></span>',
+                  )
+                  .join("");
+        }
+
+        if (wlCatsChips) {
+          wlCatsChips.innerHTML =
+            catCount === 0
+              ? '<span class="muted" style="font-size:12px;">No categories watched yet. Add a category below or click ☆ Watch Category in Catalog SKUs.</span>'
+              : watchlist.categories
+                  .map(
+                    (c) =>
+                      '<span class="wl-chip">' +
+                      esc(c) +
+                      '<button type="button" data-watch-cat="' +
+                      esc(c) +
+                      '" title="Remove ' +
+                      esc(c) +
+                      '">×</button></span>',
+                  )
+                  .join("");
+        }
+      }
+
+      function updateCatalogWatchCatButton() {
+        if (!btnWatchCurrentCat) return;
+        const activeCat = catalogState.category || catalogState.topCategory;
+        if (!activeCat) {
+          btnWatchCurrentCat.classList.add("hidden");
+          return;
+        }
+        const watched = isCategoryWatched(activeCat);
+        btnWatchCurrentCat.classList.remove("hidden");
+        btnWatchCurrentCat.classList.toggle("watching", watched);
+        btnWatchCurrentCat.setAttribute("data-watch-cat", activeCat);
+        btnWatchCurrentCat.textContent =
+          (watched ? "★ Watching: " : "☆ Watch: ") + activeCat;
+      }
+
+      function refreshAllWatchUi() {
+        updateUnlockButtonUi();
+        renderWatchlistPanel();
+        initPricesControls();
+        updateCatalogWatchCatButton();
+        if (activeTab === "prices") renderPriceChanges();
+        if (activeTab === "all") renderAllFinds();
+        if (activeTab === "jobs") renderJobsView();
+        if (activeTab === "catalog" && catalogState.lastData) {
+          renderCatalogData(catalogState.lastData);
+        }
+        if (catalogState.selectedSku && previewCache.has(catalogState.selectedSku)) {
+          renderPreviewCard(previewCache.get(catalogState.selectedSku));
+        }
       }
 
       function formatPrice(p) {
@@ -1328,11 +1877,13 @@ export function renderDashboardHtml(
 
             return (
               "<tr>" +
-              '<td><code class="sku">' +
+              '<td><div class="row-actions">' +
+              watchStarButton(c.sku, true) +
+              '<code class="sku">' +
               esc(c.sku) +
               "</code>" +
               watchPill +
-              "</td>" +
+              "</div></td>" +
               '<td><a class="prod-link" href="' +
               esc(c.url) +
               '" target="_blank" rel="noopener noreferrer">' +
@@ -1483,6 +2034,7 @@ export function renderDashboardHtml(
           "hidden",
           !(catalogState.topCategory || catalogState.category || catalogState.prefix || catalogState.query),
         );
+        updateCatalogWatchCatButton();
 
         catalogPageInfo.textContent =
           "Page " +
@@ -1547,6 +2099,7 @@ export function renderDashboardHtml(
               availPill(availability) +
               "</td>" +
               '<td><div class="row-actions">' +
+              watchStarButton(item.sku, true) +
               '<button type="button" class="action-btn' +
               (isSelected ? " active" : "") +
               '" data-preview-sku="' +
@@ -1655,6 +2208,7 @@ export function renderDashboardHtml(
           Array.isArray(p.breadcrumbs) && p.breadcrumbs.length > 0
             ? p.breadcrumbs.join(" › ")
             : p.category || "Haas Tooling";
+        const watched = isSkuWatched(p.sku);
         catalogPreview.innerHTML =
           '<div class="label">Product Details</div>' +
           '<div style="margin-top:8px;"><code class="sku">' +
@@ -1673,6 +2227,13 @@ export function renderDashboardHtml(
           availPill(p.availability) +
           "</div>" +
           (p.description ? '<p class="preview-desc">' + esc(p.description) + "</p>" : "") +
+          '<button type="button" class="watch-btn watch-btn-full' +
+          (watched ? " watching" : "") +
+          '" data-watch-sku="' +
+          esc(p.sku) +
+          '">' +
+          (watched ? "★ Watching for Price Alerts" : "☆ Watch for Price Alerts") +
+          "</button>" +
           '<a class="preview-open" href="' +
           esc(p.url) +
           '" target="_blank" rel="noopener noreferrer">Open on Haas Tooling ↗</a>';
@@ -1969,9 +2530,11 @@ export function renderDashboardHtml(
 
             return (
               "<tr>" +
-              '<td><code class="sku">' +
+              '<td><div class="row-actions">' +
+              watchStarButton(p.sku, true) +
+              '<code class="sku">' +
               esc(p.sku) +
-              "</code></td>" +
+              "</code></div></td>" +
               '<td><a class="prod-link" href="' +
               esc(p.url) +
               '" target="_blank" rel="noopener noreferrer">' +
@@ -2159,8 +2722,116 @@ export function renderDashboardHtml(
         renderAllFinds();
       });
 
-      // Keyboard navigation (Left = Newer, Right = Older)
+      // Delegated 1-click Watch SKU & Watch Category handlers across all tabs
+      document.addEventListener("click", (e) => {
+        const target = e.target && e.target.closest ? e.target.closest("[data-watch-sku], [data-watch-cat]") : null;
+        if (!target) return;
+        const sku = target.getAttribute("data-watch-sku");
+        if (sku) {
+          toggleWatchSku(sku);
+          return;
+        }
+        const cat = target.getAttribute("data-watch-cat");
+        if (cat) {
+          toggleWatchCategory(cat);
+        }
+      });
+
+      if (btnUnlockWatchlist) {
+        btnUnlockWatchlist.addEventListener("click", () => {
+          if (adminToken) {
+            adminToken = "";
+            try {
+              window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+              window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+            } catch {}
+            updateUnlockButtonUi();
+            showToast("Watchlist locked on this browser.");
+          } else {
+            openUnlockModal();
+          }
+        });
+      }
+
+      if (unlockCancel) unlockCancel.addEventListener("click", closeUnlockModal);
+      if (unlockModal) {
+        unlockModal.addEventListener("click", (e) => {
+          if (e.target === unlockModal) closeUnlockModal();
+        });
+      }
+
+      if (unlockForm) {
+        unlockForm.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const candidate = unlockTokenInput.value.trim();
+          if (!candidate) return;
+          unlockSubmit.disabled = true;
+          unlockError.classList.add("hidden");
+          try {
+            const res = await fetch("/api/auth/verify", {
+              method: "POST",
+              headers: { Authorization: "Bearer " + candidate },
+            });
+            if (!res.ok) {
+              const errJson = await res.json().catch(() => ({}));
+              throw new Error(errJson.error || "Invalid ADMIN_TOKEN");
+            }
+            adminToken = candidate;
+            try {
+              if (unlockRemember.checked) {
+                window.localStorage.setItem(TOKEN_STORAGE_KEY, candidate);
+                window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+              } else {
+                window.sessionStorage.setItem(TOKEN_STORAGE_KEY, candidate);
+                window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+              }
+            } catch {}
+            const nextAction = pendingWatchAction;
+            closeUnlockModal();
+            updateUnlockButtonUi();
+            showToast("Watchlist unlocked!");
+            if (typeof nextAction === "function") {
+              nextAction();
+            }
+          } catch (err) {
+            unlockError.textContent = err && err.message ? err.message : "Authentication failed";
+            unlockError.classList.remove("hidden");
+          } finally {
+            unlockSubmit.disabled = false;
+          }
+        });
+      }
+
+      if (wlAddSkuForm) {
+        wlAddSkuForm.addEventListener("submit", (e) => {
+          e.preventDefault();
+          const val = wlSkuInput.value.trim();
+          if (!val) return;
+          wlSkuInput.value = "";
+          if (!isSkuWatched(val)) toggleWatchSku(val);
+        });
+      }
+      if (wlAddCatForm) {
+        wlAddCatForm.addEventListener("submit", (e) => {
+          e.preventDefault();
+          const val = wlCatInput.value.trim();
+          if (!val) return;
+          wlCatInput.value = "";
+          if (!isCategoryWatched(val)) toggleWatchCategory(val);
+        });
+      }
+      if (btnClearWatchlist) {
+        btnClearWatchlist.addEventListener("click", () => {
+          persistWatchlist([], [], "Cleared watchlist (now alerting on all catalog price changes)");
+        });
+      }
+
+      // Keyboard navigation (Left = Newer, Right = Older, Esc closes modal)
       document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && unlockModal && !unlockModal.classList.contains("hidden")) {
+          closeUnlockModal();
+          return;
+        }
         if (activeTab !== "jobs") return;
         const tag = (e.target && e.target.tagName) || "";
         if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
@@ -2183,6 +2854,8 @@ export function renderDashboardHtml(
 
       initAllFindsControls();
       initPricesControls();
+      updateUnlockButtonUi();
+      renderWatchlistPanel();
       readHash();
       setTab(activeTab);
     })();
