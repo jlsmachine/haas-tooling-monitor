@@ -12,7 +12,8 @@ A lightweight Cloudflare Worker that monitors [haastooling.com](https://www.haas
   - **Slack** via Incoming Webhook (Block Kit cards)
   - **Windows Desktop Toast Notifications** via [scripts/windows-notifier.ps1](scripts/windows-notifier.ps1) and Task Scheduler
 - **Built-In Dashboard & Feeds:**
-  - `GET /` — Dark-themed status dashboard showing tracked SKU count, schedule, last check time, and recent new products
+  - `GET /` — Interactive dark-themed dashboard with a **Tracked Jobs** timeline (showing notable runs with new products or errors), Previous/Next + arrow-key job navigation, live search & category filters, notification delivery logs, and an **All Finds** cross-job overview tab
+  - `GET /api/jobs` & `GET /api/jobs/:id` — JSON API for tracked notable jobs and per-job product lists
   - `GET /api/latest` — JSON endpoint (supports `?since=<ISO_TIMESTAMP>` for local/desktop pollers)
   - `GET /feed.xml` — Atom 1.0 feed of newly discovered products
   - `POST /api/check` — Protected by constant-time `ADMIN_TOKEN` Bearer auth (`?dryRun=true` or `?testNotify=true`)

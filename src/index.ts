@@ -1,4 +1,4 @@
-import { getLastRun, getRecentFinds, runMonitorCheck } from "./monitor.ts";
+import { getJobHistory, getLastRun, getRecentFinds, runMonitorCheck } from "./monitor.ts";
 import { dispatchNotifications } from "./notify.ts";
 import { shouldRunAtLocalHour } from "./schedule.ts";
 import { getOptionalVar, type ProductInfo } from "./types.ts";
@@ -27,11 +27,18 @@ export default {
 			const url = new URL(request.url);
 
 			if (request.method === "GET" && url.pathname === "/") {
-				const [lastRun, recentFinds] = await Promise.all([
+				const [lastRun, jobs, recentFinds] = await Promise.all([
 					getLastRun(env),
+					getJobHistory(env),
 					getRecentFinds(env),
 				]);
-				const html = renderDashboardHtml(lastRun, recentFinds, env.TIMEZONE, env.CHECK_HOURS);
+				const html = renderDashboardHtml(
+					lastRun,
+					jobs,
+					recentFinds,
+					env.TIMEZONE,
+					env.CHECK_HOURS,
+				);
 				return new Response(html, {
 					headers: { "Content-Type": "text/html; charset=utf-8" },
 				});
@@ -53,6 +60,25 @@ export default {
 					count: recentFinds.length,
 					recentFinds,
 				});
+			}
+
+			if (request.method === "GET" && url.pathname === "/api/jobs") {
+				const [lastRun, jobs] = await Promise.all([getLastRun(env), getJobHistory(env)]);
+				return Response.json({
+					lastRun,
+					count: jobs.length,
+					jobs,
+				});
+			}
+
+			if (request.method === "GET" && url.pathname.startsWith("/api/jobs/")) {
+				const jobId = decodeURIComponent(url.pathname.slice("/api/jobs/".length));
+				const jobs = await getJobHistory(env);
+				const job = jobs.find((item) => item.id === jobId);
+				if (!job) {
+					return Response.json({ error: "Job not found" }, { status: 404 });
+				}
+				return Response.json({ job });
 			}
 
 			if (request.method === "GET" && url.pathname === "/feed.xml") {
@@ -103,7 +129,7 @@ export default {
 				}
 
 				const dryRun = url.searchParams.get("dryRun") === "true";
-				const summary = await runMonitorCheck(env, { dryRun });
+				const summary = await runMonitorCheck(env, { dryRun, trigger: "manual" });
 				return Response.json(summary);
 			}
 
@@ -138,6 +164,6 @@ export default {
 			return;
 		}
 
-		ctx.waitUntil(runMonitorCheck(env, { now: scheduledDate }));
+		ctx.waitUntil(runMonitorCheck(env, { now: scheduledDate, trigger: "cron" }));
 	},
 } satisfies ExportedHandler<Env>;

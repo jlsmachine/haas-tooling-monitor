@@ -1,18 +1,27 @@
 import { fetchProductDetails, fetchSitemapEntries, type SitemapEntry } from "./haas.ts";
 import { dispatchNotifications } from "./notify.ts";
-import type { CheckOptions, ProductInfo, RunSummary } from "./types.ts";
+import type { CheckOptions, ProductInfo, RunSummary, TrackedJob } from "./types.ts";
 
 export const KV_SEEN_SKUS = "seen_skus_v1";
 export const KV_RECENT_FINDS = "recent_finds_v1";
 export const KV_LAST_RUN = "last_run_v1";
+export const KV_JOB_HISTORY = "job_history_v1";
 
 const MAX_ENRICH_PER_RUN = 25;
 const ENRICH_CONCURRENCY = 5;
-const MAX_RECENT_FINDS = 100;
+const MAX_RECENT_FINDS = 300;
+const MAX_JOB_HISTORY = 200;
+
+export function makeJobId(timestamp: string): string {
+	return `job-${timestamp.replace(/[:.]/g, "-")}`;
+}
 
 export async function runMonitorCheck(env: Env, options: CheckOptions = {}): Promise<RunSummary> {
+	const startedAtMs = Date.now();
 	const now = options.now ?? new Date();
 	const timestamp = now.toISOString();
+	const jobId = makeJobId(timestamp);
+	const trigger = options.trigger ?? "manual";
 	const fetcher = options.fetcher ?? fetch;
 	const dryRun = options.dryRun ?? false;
 
@@ -23,11 +32,14 @@ export async function runMonitorCheck(env: Env, options: CheckOptions = {}): Pro
 		const storedRaw = await env.CATALOG_KV.get(KV_SEEN_SKUS);
 		if (storedRaw === null) {
 			const summary: RunSummary = {
+				id: jobId,
 				timestamp,
+				trigger,
 				status: "initialized",
 				totalSkus: allSkus.length,
 				newCount: 0,
 				matchedCount: 0,
+				durationMs: Date.now() - startedAtMs,
 				notifiedChannels: [],
 				dryRun,
 			};
@@ -43,6 +55,7 @@ export async function runMonitorCheck(env: Env, options: CheckOptions = {}): Pro
 				JSON.stringify({
 					message: "haas monitor baseline initialized",
 					totalSkus: allSkus.length,
+					trigger,
 					dryRun,
 				}),
 			);
@@ -54,11 +67,14 @@ export async function runMonitorCheck(env: Env, options: CheckOptions = {}): Pro
 
 		if (newEntries.length === 0) {
 			const summary: RunSummary = {
+				id: jobId,
 				timestamp,
+				trigger,
 				status: "no_changes",
 				totalSkus: allSkus.length,
 				newCount: 0,
 				matchedCount: 0,
+				durationMs: Date.now() - startedAtMs,
 				notifiedChannels: [],
 				dryRun,
 			};
@@ -71,6 +87,7 @@ export async function runMonitorCheck(env: Env, options: CheckOptions = {}): Pro
 				JSON.stringify({
 					message: "haas monitor check complete: no new products",
 					totalSkus: allSkus.length,
+					trigger,
 					dryRun,
 				}),
 			);
@@ -88,12 +105,16 @@ export async function runMonitorCheck(env: Env, options: CheckOptions = {}): Pro
 					})
 				: [];
 
+		const durationMs = Date.now() - startedAtMs;
 		const summary: RunSummary = {
+			id: jobId,
 			timestamp,
+			trigger,
 			status: "new_products",
 			totalSkus: allSkus.length,
 			newCount: newEntries.length,
 			matchedCount: matchedProducts.length,
+			durationMs,
 			notifiedChannels,
 			dryRun,
 		};
@@ -102,12 +123,30 @@ export async function runMonitorCheck(env: Env, options: CheckOptions = {}): Pro
 			for (const entry of newEntries) {
 				seenSet.add(entry.sku);
 			}
-			const existingRecent = await getRecentFinds(env);
+			const [existingRecent, existingJobs] = await Promise.all([
+				getRecentFinds(env),
+				getJobHistory(env),
+			]);
 			const updatedRecent = [...matchedProducts, ...existingRecent].slice(0, MAX_RECENT_FINDS);
+
+			const newJob: TrackedJob = {
+				id: jobId,
+				timestamp,
+				trigger,
+				status: "new_products",
+				totalSkus: allSkus.length,
+				newCount: newEntries.length,
+				matchedCount: matchedProducts.length,
+				durationMs,
+				notifiedChannels,
+				products: matchedProducts,
+			};
+			const updatedJobs = prependTrackedJob(existingJobs, newJob);
 
 			await Promise.all([
 				env.CATALOG_KV.put(KV_SEEN_SKUS, serializeSkus(Array.from(seenSet))),
 				env.CATALOG_KV.put(KV_RECENT_FINDS, JSON.stringify(updatedRecent)),
+				env.CATALOG_KV.put(KV_JOB_HISTORY, JSON.stringify(updatedJobs)),
 				env.CATALOG_KV.put(KV_LAST_RUN, JSON.stringify(summary)),
 			]);
 		}
@@ -115,6 +154,8 @@ export async function runMonitorCheck(env: Env, options: CheckOptions = {}): Pro
 		console.log(
 			JSON.stringify({
 				message: "haas monitor detected new products",
+				jobId,
+				trigger,
 				totalSkus: allSkus.length,
 				newCount: newEntries.length,
 				matchedCount: matchedProducts.length,
@@ -126,12 +167,16 @@ export async function runMonitorCheck(env: Env, options: CheckOptions = {}): Pro
 		return summary;
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
+		const durationMs = Date.now() - startedAtMs;
 		const summary: RunSummary = {
+			id: jobId,
 			timestamp,
+			trigger,
 			status: "error",
 			totalSkus: 0,
 			newCount: 0,
 			matchedCount: 0,
+			durationMs,
 			notifiedChannels: [],
 			error: message,
 			dryRun,
@@ -140,16 +185,41 @@ export async function runMonitorCheck(env: Env, options: CheckOptions = {}): Pro
 		console.error(
 			JSON.stringify({
 				message: "haas monitor check failed",
+				jobId,
+				trigger,
 				error: message,
 			}),
 		);
 
 		if (!dryRun) {
-			await env.CATALOG_KV.put(KV_LAST_RUN, JSON.stringify(summary));
+			const existingJobs = await getJobHistory(env);
+			const errorJob: TrackedJob = {
+				id: jobId,
+				timestamp,
+				trigger,
+				status: "error",
+				totalSkus: 0,
+				newCount: 0,
+				matchedCount: 0,
+				durationMs,
+				notifiedChannels: [],
+				error: message,
+				products: [],
+			};
+			const updatedJobs = prependTrackedJob(existingJobs, errorJob);
+			await Promise.all([
+				env.CATALOG_KV.put(KV_JOB_HISTORY, JSON.stringify(updatedJobs)),
+				env.CATALOG_KV.put(KV_LAST_RUN, JSON.stringify(summary)),
+			]);
 		}
 
 		return summary;
 	}
+}
+
+function prependTrackedJob(existing: TrackedJob[], next: TrackedJob): TrackedJob[] {
+	const deduped = existing.filter((j) => j.id !== next.id && j.timestamp !== next.timestamp);
+	return [next, ...deduped].slice(0, MAX_JOB_HISTORY);
 }
 
 export async function getRecentFinds(env: Env): Promise<ProductInfo[]> {
@@ -171,6 +241,84 @@ export async function getLastRun(env: Env): Promise<RunSummary | null> {
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Returns notable tracked jobs (new_products and error runs), newest first.
+ * Automatically synthesizes legacy jobs from existing recent_finds_v1 / last_run_v1
+ * so runs recorded before job_history_v1 existed are immediately browsable.
+ */
+export async function getJobHistory(env: Env): Promise<TrackedJob[]> {
+	const [rawJobs, recentFinds, lastRun] = await Promise.all([
+		env.CATALOG_KV.get(KV_JOB_HISTORY),
+		getRecentFinds(env),
+		getLastRun(env),
+	]);
+
+	let storedJobs: TrackedJob[] = [];
+	if (rawJobs) {
+		try {
+			const parsed = JSON.parse(rawJobs) as unknown;
+			if (Array.isArray(parsed)) {
+				storedJobs = parsed as TrackedJob[];
+			}
+		} catch {
+			storedJobs = [];
+		}
+	}
+
+	const knownTimestamps = new Set(storedJobs.map((j) => j.timestamp));
+	const synthesized: TrackedJob[] = [];
+
+	// Group any legacy recent_finds not yet represented in storedJobs by discoveredAt
+	const groupedByTimestamp = new Map<string, ProductInfo[]>();
+	for (const product of recentFinds) {
+		if (!product.discoveredAt || knownTimestamps.has(product.discoveredAt)) continue;
+		const bucket = groupedByTimestamp.get(product.discoveredAt);
+		if (bucket) {
+			bucket.push(product);
+		} else {
+			groupedByTimestamp.set(product.discoveredAt, [product]);
+		}
+	}
+
+	for (const [ts, products] of groupedByTimestamp.entries()) {
+		const matchesLastRun = lastRun && lastRun.timestamp === ts;
+		synthesized.push({
+			id: matchesLastRun && lastRun.id ? lastRun.id : makeJobId(ts),
+			timestamp: ts,
+			trigger: matchesLastRun && lastRun.trigger ? lastRun.trigger : "cron",
+			status: "new_products",
+			totalSkus: matchesLastRun ? lastRun.totalSkus : 0,
+			newCount: matchesLastRun ? lastRun.newCount : products.length,
+			matchedCount: matchesLastRun ? lastRun.matchedCount : products.length,
+			durationMs: matchesLastRun ? lastRun.durationMs : undefined,
+			notifiedChannels: matchesLastRun ? lastRun.notifiedChannels : [],
+			products,
+		});
+		knownTimestamps.add(ts);
+	}
+
+	// If lastRun itself was a legacy error not yet in storedJobs, include it too
+	if (lastRun && lastRun.status === "error" && !knownTimestamps.has(lastRun.timestamp)) {
+		synthesized.push({
+			id: lastRun.id ?? makeJobId(lastRun.timestamp),
+			timestamp: lastRun.timestamp,
+			trigger: lastRun.trigger ?? "cron",
+			status: "error",
+			totalSkus: lastRun.totalSkus,
+			newCount: 0,
+			matchedCount: 0,
+			durationMs: lastRun.durationMs,
+			notifiedChannels: lastRun.notifiedChannels,
+			error: lastRun.error,
+			products: [],
+		});
+	}
+
+	return [...storedJobs, ...synthesized]
+		.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+		.slice(0, MAX_JOB_HISTORY);
 }
 
 async function loadAllSitemaps(env: Env, fetcher: typeof fetch): Promise<SitemapEntry[]> {

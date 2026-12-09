@@ -19,20 +19,40 @@ export interface ChannelResult {
 	detail?: string;
 }
 
+export type TriggerType = "cron" | "manual";
+
 export interface RunSummary {
+	id?: string;
 	timestamp: string;
+	trigger?: TriggerType;
 	status: "initialized" | "no_changes" | "new_products" | "skipped_hour" | "error";
 	totalSkus: number;
 	newCount: number;
 	matchedCount: number;
+	durationMs?: number;
 	notifiedChannels: ChannelResult[];
 	error?: string;
 	dryRun?: boolean;
 }
 
+export interface TrackedJob {
+	id: string;
+	timestamp: string;
+	trigger: TriggerType;
+	status: "new_products" | "error";
+	totalSkus: number;
+	newCount: number;
+	matchedCount: number;
+	durationMs?: number;
+	notifiedChannels: ChannelResult[];
+	error?: string;
+	products: ProductInfo[];
+}
+
 export interface CheckOptions {
 	dryRun?: boolean;
 	force?: boolean;
+	trigger?: TriggerType;
 	now?: Date;
 	fetcher?: typeof fetch;
 }

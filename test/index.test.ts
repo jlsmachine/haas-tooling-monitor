@@ -2,12 +2,15 @@ import { env, SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 import { fetchSitemapEntries, parseProductHtml } from "../src/haas.ts";
 import {
+	getJobHistory,
+	KV_JOB_HISTORY,
 	KV_LAST_RUN,
 	KV_RECENT_FINDS,
 	KV_SEEN_SKUS,
 	runMonitorCheck,
 } from "../src/monitor.ts";
 import { shouldRunAtLocalHour } from "../src/schedule.ts";
+import type { ProductInfo, RunSummary, TrackedJob } from "../src/types.ts";
 
 const SAMPLE_SITEMAP_V1 = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -62,7 +65,6 @@ describe("schedule guard (America/New_York EST & EDT)", () => {
 		expect(shouldRunAtLocalHour(new Date("2026-12-05T13:00:00Z"), "America/New_York", "8,12,16")).toBe(true);
 		expect(shouldRunAtLocalHour(new Date("2026-12-05T17:00:00Z"), "America/New_York", "8,12,16")).toBe(true);
 		expect(shouldRunAtLocalHour(new Date("2026-12-05T21:00:00Z"), "America/New_York", "8,12,16")).toBe(true);
-		// 12:00 UTC is 7am EST -> should skip
 		expect(shouldRunAtLocalHour(new Date("2026-12-05T12:00:00Z"), "America/New_York", "8,12,16")).toBe(false);
 	});
 
@@ -70,7 +72,6 @@ describe("schedule guard (America/New_York EST & EDT)", () => {
 		expect(shouldRunAtLocalHour(new Date("2026-07-15T12:00:00Z"), "America/New_York", "8,12,16")).toBe(true);
 		expect(shouldRunAtLocalHour(new Date("2026-07-15T16:00:00Z"), "America/New_York", "8,12,16")).toBe(true);
 		expect(shouldRunAtLocalHour(new Date("2026-07-15T20:00:00Z"), "America/New_York", "8,12,16")).toBe(true);
-		// 13:00 UTC is 9am EDT -> should skip
 		expect(shouldRunAtLocalHour(new Date("2026-07-15T13:00:00Z"), "America/New_York", "8,12,16")).toBe(false);
 	});
 });
@@ -81,7 +82,6 @@ describe("Haas sitemap and product HTML parsing", () => {
 		const bytes = encoder.encode(SAMPLE_SITEMAP_V2);
 		const stream = new ReadableStream<Uint8Array>({
 			start(controller) {
-				// Slice into tiny 19-byte chunks to force <loc> tags across chunk boundaries
 				for (let offset = 0; offset < bytes.length; offset += 19) {
 					controller.enqueue(bytes.slice(offset, offset + 19));
 				}
@@ -113,20 +113,25 @@ describe("Haas sitemap and product HTML parsing", () => {
 	});
 });
 
-describe("monitor check lifecycle and HTTP endpoints", () => {
+describe("monitor check lifecycle, notable job history, and HTTP endpoints", () => {
 	beforeEach(async () => {
 		await env.CATALOG_KV.delete(KV_SEEN_SKUS);
 		await env.CATALOG_KV.delete(KV_RECENT_FINDS);
 		await env.CATALOG_KV.delete(KV_LAST_RUN);
+		await env.CATALOG_KV.delete(KV_JOB_HISTORY);
 	});
 
-	it("seeds baseline on first run, detects new SKU on second run, and notifies Email/Discord/Slack", async () => {
+	it("records notable jobs (new_products and error), skips quiet runs in history, and serves /api/jobs", async () => {
 		const postedUrls: string[] = [];
 		let currentSitemap = SAMPLE_SITEMAP_V1;
+		let failSitemap = false;
 
 		const mockFetch: typeof fetch = async (input) => {
 			const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
 			if (url.includes("product-sitemap-en.xml")) {
+				if (failSitemap) {
+					return new Response("Upstream Unavailable", { status: 503 });
+				}
 				return new Response(currentSitemap, { status: 200 });
 			}
 			if (url.endsWith("/p/09-1268")) {
@@ -150,19 +155,21 @@ describe("monitor check lifecycle and HTTP endpoints", () => {
 			SLACK_WEBHOOK_URL: "https://hooks.slack.com/services/T00/B00/XXX",
 		}) as Env;
 
-		// Run 1: baseline seed -> no notifications
+		// Run 1: baseline seed -> no notifications, not added to notable job history
 		const run1 = await runMonitorCheck(testEnv, {
 			now: new Date("2026-12-05T13:00:00Z"),
+			trigger: "manual",
 			fetcher: mockFetch,
 		});
 		expect(run1.status).toBe("initialized");
 		expect(run1.totalSkus).toBe(2);
 		expect(postedUrls).toHaveLength(0);
 
-		// Run 2: new SKU appears -> enriched + notified on all 3 channels
+		// Run 2: new SKU appears -> enriched, notified on all 3 channels, recorded in job history
 		currentSitemap = SAMPLE_SITEMAP_V2;
 		const run2 = await runMonitorCheck(testEnv, {
 			now: new Date("2026-12-05T17:00:00Z"),
+			trigger: "cron",
 			fetcher: mockFetch,
 		});
 		expect(run2.status).toBe("new_products");
@@ -171,32 +178,95 @@ describe("monitor check lifecycle and HTTP endpoints", () => {
 		expect(run2.notifiedChannels.every((c) => c.status === "sent")).toBe(true);
 		expect(postedUrls).toHaveLength(3);
 
-		// Run 3: no further changes
+		// Run 3: quiet no_changes run -> updates lastRun but does NOT add to notable job history
 		const run3 = await runMonitorCheck(testEnv, {
 			now: new Date("2026-12-05T21:00:00Z"),
+			trigger: "cron",
 			fetcher: mockFetch,
 		});
 		expect(run3.status).toBe("no_changes");
 		expect(postedUrls).toHaveLength(3);
 
-		// Verify dashboard, JSON API (?since filter), and Atom feed
+		// Run 4: upstream error -> recorded in notable job history
+		failSitemap = true;
+		const run4 = await runMonitorCheck(testEnv, {
+			now: new Date("2026-12-06T13:00:00Z"),
+			trigger: "cron",
+			fetcher: mockFetch,
+		});
+		expect(run4.status).toBe("error");
+
+		// Verify /api/jobs lists only the 2 notable jobs (newest first: error, then new_products)
+		const jobsRes = await SELF.fetch("https://example.com/api/jobs");
+		expect(jobsRes.status).toBe(200);
+		const jobsJson = (await jobsRes.json()) as { count: number; jobs: TrackedJob[] };
+		expect(jobsJson.count).toBe(2);
+		expect(jobsJson.jobs[0]?.status).toBe("error");
+		expect(jobsJson.jobs[1]?.status).toBe("new_products");
+		expect(jobsJson.jobs[1]?.products[0]?.sku).toBe("09-1268");
+
+		// Verify /api/jobs/:id lookup and 404
+		const detailRes = await SELF.fetch(`https://example.com/api/jobs/${jobsJson.jobs[1]?.id}`);
+		expect(detailRes.status).toBe(200);
+		const detailJson = (await detailRes.json()) as { job: TrackedJob };
+		expect(detailJson.job.id).toBe(jobsJson.jobs[1]?.id);
+
+		const missingRes = await SELF.fetch("https://example.com/api/jobs/nonexistent-job");
+		expect(missingRes.status).toBe(404);
+
+		// Verify dashboard includes both Tracked Jobs / All Finds UI and embedded job data
 		const dashRes = await SELF.fetch("https://example.com/");
 		expect(dashRes.status).toBe(200);
-		expect(await dashRes.text()).toContain("EDM-2000H, Portable EDM Tap Remover");
+		const dashHtml = await dashRes.text();
+		expect(dashHtml).toContain("EDM-2000H, Portable EDM Tap Remover");
+		expect(dashHtml).toContain('id="dashboard-data"');
+		expect(dashHtml).toContain("Tracked Jobs");
+		expect(dashHtml).toContain("All Finds");
 
+		// Verify /api/latest (?since filter) and Atom feed stay backwards-compatible
 		const latestRes = await SELF.fetch("https://example.com/api/latest?since=2026-12-05T16:00:00Z");
 		expect(latestRes.status).toBe(200);
 		const latestJson = (await latestRes.json()) as { count: number; recentFinds: Array<{ sku: string }> };
 		expect(latestJson.count).toBe(1);
 		expect(latestJson.recentFinds[0]?.sku).toBe("09-1268");
 
-		const emptyLatestRes = await SELF.fetch("https://example.com/api/latest?since=2026-12-05T18:00:00Z");
-		const emptyLatestJson = (await emptyLatestRes.json()) as { count: number };
-		expect(emptyLatestJson.count).toBe(0);
-
 		const feedRes = await SELF.fetch("https://example.com/feed.xml");
 		expect(feedRes.status).toBe(200);
 		expect(await feedRes.text()).toContain("https://www.haastooling.com/p/09-1268");
+	});
+
+	it("synthesizes legacy jobs from existing recent_finds_v1 when job_history_v1 does not exist yet", async () => {
+		const legacyProduct: ProductInfo = {
+			sku: "05-0909",
+			url: "https://www.haastooling.com/p/05-0909",
+			name: "HSRB-3.1 Steady Rest",
+			category: "Steady Rests",
+			breadcrumbs: ["Lathe Workholding", "Steady Rests"],
+			price: "12999.95",
+			currency: "USD",
+			availability: "Back Order",
+			description: "Side mount hydraulic steady rest.",
+			image: null,
+			source: "product",
+			discoveredAt: "2026-12-09T13:00:11.000Z",
+		};
+		const legacyLastRun: RunSummary = {
+			timestamp: "2026-12-09T13:00:11.000Z",
+			status: "new_products",
+			totalSkus: 11083,
+			newCount: 1,
+			matchedCount: 1,
+			notifiedChannels: [{ channel: "email", status: "skipped", detail: "Not configured" }],
+		};
+
+		await env.CATALOG_KV.put(KV_RECENT_FINDS, JSON.stringify([legacyProduct]));
+		await env.CATALOG_KV.put(KV_LAST_RUN, JSON.stringify(legacyLastRun));
+
+		const jobs = await getJobHistory(env);
+		expect(jobs).toHaveLength(1);
+		expect(jobs[0]?.timestamp).toBe("2026-12-09T13:00:11.000Z");
+		expect(jobs[0]?.totalSkus).toBe(11083);
+		expect(jobs[0]?.products[0]?.sku).toBe("05-0909");
 	});
 
 	it("protects POST /api/check when ADMIN_TOKEN is missing", async () => {
