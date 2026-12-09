@@ -1,4 +1,11 @@
-import { getJobHistory, getLastRun, getRecentFinds, runMonitorCheck } from "./monitor.ts";
+import {
+	getJobHistory,
+	getLastRun,
+	getRecentFinds,
+	lookupTrackedSku,
+	queryTrackedSkus,
+	runMonitorCheck,
+} from "./monitor.ts";
 import { dispatchNotifications } from "./notify.ts";
 import { shouldRunAtLocalHour } from "./schedule.ts";
 import { getOptionalVar, type ProductInfo } from "./types.ts";
@@ -79,6 +86,37 @@ export default {
 					return Response.json({ error: "Job not found" }, { status: 404 });
 				}
 				return Response.json({ job });
+			}
+
+			if (request.method === "GET" && url.pathname === "/api/skus") {
+				const prefix = url.searchParams.get("prefix") ?? "";
+				const query = url.searchParams.get("q") ?? "";
+				const page = Number.parseInt(url.searchParams.get("page") ?? "1", 10);
+				const limit = Number.parseInt(url.searchParams.get("limit") ?? "100", 10);
+				const sortParam = url.searchParams.get("sort");
+				const sort =
+					sortParam === "desc" || sortParam === "new_first" ? sortParam : "asc";
+
+				const result = await queryTrackedSkus(env, {
+					prefix,
+					query,
+					page: Number.isNaN(page) ? 1 : page,
+					limit: Number.isNaN(limit) ? 100 : limit,
+					sort,
+				});
+				return Response.json(result);
+			}
+
+			if (request.method === "GET" && url.pathname.startsWith("/api/sku/")) {
+				const sku = decodeURIComponent(url.pathname.slice("/api/sku/".length));
+				const product = await lookupTrackedSku(env, sku);
+				if (!product) {
+					return Response.json({ error: "Tracked SKU not found" }, { status: 404 });
+				}
+				return Response.json(
+					{ product },
+					{ headers: { "Cache-Control": "public, max-age=3600" } },
+				);
 			}
 
 			if (request.method === "GET" && url.pathname === "/feed.xml") {

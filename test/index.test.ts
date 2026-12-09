@@ -7,10 +7,11 @@ import {
 	KV_LAST_RUN,
 	KV_RECENT_FINDS,
 	KV_SEEN_SKUS,
+	lookupTrackedSku,
 	runMonitorCheck,
 } from "../src/monitor.ts";
 import { shouldRunAtLocalHour } from "../src/schedule.ts";
-import type { ProductInfo, RunSummary, TrackedJob } from "../src/types.ts";
+import type { CatalogSkusPage, ProductInfo, RunSummary, TrackedJob } from "../src/types.ts";
 
 const SAMPLE_SITEMAP_V1 = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -267,6 +268,63 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 		expect(jobs[0]?.timestamp).toBe("2026-12-09T13:00:11.000Z");
 		expect(jobs[0]?.totalSkus).toBe(11083);
 		expect(jobs[0]?.products[0]?.sku).toBe("05-0909");
+	});
+
+	it("serves paginated /api/skus with prefix counts, search, new_first sorting, and safe /api/sku/:sku lookup", async () => {
+		const sampleProduct: ProductInfo = {
+			sku: "05-0909",
+			url: "https://www.haastooling.com/p/05-0909",
+			name: "HSRB-3.1 Steady Rest",
+			category: "Steady Rests",
+			breadcrumbs: ["Lathe Workholding", "Steady Rests"],
+			price: "12999.95",
+			currency: "USD",
+			availability: "Back Order",
+			description: "Hydraulic steady rest.",
+			image: null,
+			source: "product",
+			discoveredAt: "2026-12-09T13:00:11.000Z",
+		};
+
+		await env.CATALOG_KV.put(
+			KV_SEEN_SKUS,
+			["00-20-8940", "03-0001", "03-0002", "05-0909", "09-1268"].join("\n"),
+		);
+		await env.CATALOG_KV.put(KV_RECENT_FINDS, JSON.stringify([sampleProduct]));
+
+		const allRes = await SELF.fetch("https://example.com/api/skus?sort=new_first");
+		expect(allRes.status).toBe(200);
+		const allData = (await allRes.json()) as CatalogSkusPage;
+		expect(allData.total).toBe(5);
+		expect(allData.prefixes).toEqual([
+			{ prefix: "00", count: 1 },
+			{ prefix: "03", count: 2 },
+			{ prefix: "05", count: 1 },
+			{ prefix: "09", count: 1 },
+		]);
+		expect(allData.items[0]?.sku).toBe("05-0909");
+		expect(allData.items[0]?.isNew).toBe(true);
+
+		const prefixRes = await SELF.fetch("https://example.com/api/skus?prefix=03&q=0002");
+		expect(prefixRes.status).toBe(200);
+		const prefixData = (await prefixRes.json()) as CatalogSkusPage;
+		expect(prefixData.filteredTotal).toBe(1);
+		expect(prefixData.items[0]?.sku).toBe("03-0002");
+
+		// Cached lookup via HTTP endpoint
+		const skuRes = await SELF.fetch("https://example.com/api/sku/05-0909");
+		expect(skuRes.status).toBe(200);
+		const skuJson = (await skuRes.json()) as { product: ProductInfo };
+		expect(skuJson.product.name).toBe("HSRB-3.1 Steady Rest");
+
+		// Live lookup for a tracked baseline SKU using mocked fetch
+		const mockFetch: typeof fetch = async () => new Response(SAMPLE_PRODUCT_HTML, { status: 200 });
+		const liveProduct = await lookupTrackedSku(env, "09-1268", mockFetch);
+		expect(liveProduct?.name).toBe("EDM-2000H, Portable EDM Tap Remover");
+
+		// Untracked or invalid SKUs return 404
+		const unknownRes = await SELF.fetch("https://example.com/api/sku/NOT-TRACKED-999");
+		expect(unknownRes.status).toBe(404);
 	});
 
 	it("protects POST /api/check when ADMIN_TOKEN is missing", async () => {

@@ -205,6 +205,24 @@ export function renderDashboardHtml(
       padding: 15px 17px;
     }
 
+    .card-clickable {
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+      color: inherit;
+      font: inherit;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .card-clickable:hover {
+      border-color: rgba(220, 38, 38, 0.55);
+      background: var(--surface-2);
+    }
+    .card-cta {
+      color: var(--accent-text);
+      font-weight: 600;
+      margin-left: auto;
+    }
+
     .label {
       font-size: 11px;
       color: var(--text-muted);
@@ -619,6 +637,149 @@ export function renderDashboardHtml(
     }
     .empty-state strong { display: block; color: var(--text); margin-bottom: 6px; font-size: 15px; }
 
+    /* Catalog SKU Browser */
+    .prefix-bar {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      align-items: center;
+    }
+    .prefix-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-dim);
+      margin-right: 4px;
+    }
+    .prefix-chip {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.12s;
+    }
+    .prefix-chip:hover { color: var(--text); border-color: var(--border-strong); }
+    .prefix-chip.active {
+      background: var(--accent-soft);
+      border-color: rgba(220, 38, 38, 0.5);
+      color: var(--accent-text);
+    }
+    .prefix-chip span.cnt {
+      font-size: 11px;
+      color: var(--text-dim);
+      font-variant-numeric: tabular-nums;
+    }
+    .prefix-chip.active span.cnt { color: var(--accent-text); opacity: 0.9; }
+
+    .catalog-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 360px;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .catalog-layout { grid-template-columns: 1fr; }
+    }
+
+    .preview-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      position: sticky;
+      top: 16px;
+    }
+    .preview-title {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 8px 0 6px;
+      line-height: 1.35;
+    }
+    .preview-trail {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 10px;
+    }
+    .preview-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin: 10px 0 12px;
+    }
+    .preview-desc {
+      font-size: 13px;
+      color: var(--text-muted);
+      line-height: 1.55;
+      margin: 0 0 14px;
+    }
+    .preview-open {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      width: 100%;
+      padding: 9px 14px;
+      border-radius: 7px;
+      background: var(--accent);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: opacity 0.15s;
+    }
+    .preview-open:hover { opacity: 0.9; }
+
+    .row-actions {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      white-space: nowrap;
+    }
+    .action-btn {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--text);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+    }
+    .action-btn:hover { background: var(--surface-hover); border-color: var(--accent-text); }
+    .action-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+
+    .pagination-bar {
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+      background: var(--surface-2);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
     .hidden { display: none !important; }
   </style>
 </head>
@@ -634,17 +795,18 @@ export function renderDashboardHtml(
       </div>
       <div class="links">
         <a href="/api/jobs">Jobs JSON</a>
+        <a href="/api/skus">SKUs JSON</a>
         <a href="/api/latest">Latest JSON</a>
         <a href="/feed.xml">Atom Feed</a>
       </div>
     </div>
 
     <div class="stats">
-      <div class="card">
+      <button id="card-browse-skus" type="button" class="card card-clickable" title="Click to browse all tracked catalog SKUs">
         <div class="label">Tracked Catalog SKUs</div>
         <div class="value">${escapeHtml(totalTracked)}</div>
-        <div class="sub">From product-sitemap-en.xml</div>
-      </div>
+        <div class="sub"><span>From product-sitemap-en.xml</span><span class="card-cta">Browse →</span></div>
+      </button>
       <div class="card">
         <div class="label">Check Schedule</div>
         <div class="value-sm">${escapeHtml(scheduleDisplay)}</div>
@@ -670,8 +832,11 @@ export function renderDashboardHtml(
         <button id="tab-all" class="tab-btn" type="button" role="tab" aria-selected="false">
           All Finds <span class="tab-count">${recentFinds.length}</span>
         </button>
+        <button id="tab-catalog" class="tab-btn" type="button" role="tab" aria-selected="false">
+          Catalog SKUs <span class="tab-count">${escapeHtml(totalTracked)}</span>
+        </button>
       </div>
-      <div class="sub" style="margin:0;">Showing notable jobs (new products or errors). Use ← / → keys to step between jobs.</div>
+      <div id="tab-hint" class="sub" style="margin:0;">Showing notable jobs (new products or errors). Use ← / → keys to step between jobs.</div>
     </div>
 
     <section id="view-jobs">
@@ -723,6 +888,66 @@ export function renderDashboardHtml(
       </div>
     </section>
 
+    <section id="view-catalog" class="hidden">
+      <div class="catalog-layout">
+        <div class="detail-panel">
+          <div id="catalog-prefix-bar" class="prefix-bar">
+            <span class="prefix-label">SKU Series</span>
+            <span class="muted" style="font-size:12px;">Loading prefixes...</span>
+          </div>
+          <div class="toolbar">
+            <input id="catalog-search" class="search-input" type="search" placeholder="Search all tracked SKUs (e.g. 09-1268, 05-09, 03-01)..." />
+            <select id="catalog-sort" class="cat-select" style="flex:0 1 180px;">
+              <option value="asc">SKU A → Z</option>
+              <option value="desc">SKU Z → A</option>
+              <option value="new_first">Newest Finds First</option>
+            </select>
+            <select id="catalog-limit" class="cat-select" style="flex:0 1 120px;">
+              <option value="50">50 / page</option>
+              <option value="100" selected>100 / page</option>
+              <option value="250">250 / page</option>
+            </select>
+            <div class="toolbar-meta">
+              <span id="catalog-match-count"></span>
+              <button id="catalog-clear" class="clear-btn hidden" type="button">Clear</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>SKU</th>
+                  <th>Series</th>
+                  <th>Product Details</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="catalog-body">
+                <tr><td colspan="4" class="empty-state">Loading tracked catalog SKUs...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="pagination-bar">
+            <span id="catalog-page-info">Page 1 of 1</span>
+            <div class="nav-controls">
+              <button id="cat-first" class="nav-btn" type="button" disabled>« First</button>
+              <button id="cat-prev" class="nav-btn" type="button" disabled>← Prev</button>
+              <button id="cat-next" class="nav-btn" type="button" disabled>Next →</button>
+              <button id="cat-last" class="nav-btn" type="button" disabled>Last »</button>
+            </div>
+          </div>
+        </div>
+
+        <aside id="catalog-preview" class="preview-card">
+          <div class="label">Live SKU Preview</div>
+          <div class="empty-state" style="padding:28px 8px;">
+            <strong>Select any SKU to inspect</strong>
+            Click <b>Preview</b> on any row to load its live title, category, price, availability, and description from haastooling.com.
+          </div>
+        </aside>
+      </div>
+    </section>
+
     <noscript>
       <div class="card" style="margin-top:16px;">
         <strong>JavaScript is disabled.</strong> Latest items: ${escapeHtml(noscriptSummary)}
@@ -748,8 +973,12 @@ export function renderDashboardHtml(
 
       const tabJobsBtn = document.getElementById("tab-jobs");
       const tabAllBtn = document.getElementById("tab-all");
+      const tabCatalogBtn = document.getElementById("tab-catalog");
+      const cardBrowseSkus = document.getElementById("card-browse-skus");
+      const tabHint = document.getElementById("tab-hint");
       const viewJobs = document.getElementById("view-jobs");
       const viewAll = document.getElementById("view-all");
+      const viewCatalog = document.getElementById("view-catalog");
       const timelineList = document.getElementById("timeline-list");
       const timelineCount = document.getElementById("timeline-count");
       const jobDetail = document.getElementById("job-detail");
@@ -758,6 +987,36 @@ export function renderDashboardHtml(
       const allMatchCount = document.getElementById("all-match-count");
       const allClearBtn = document.getElementById("all-clear");
       const allFindsBody = document.getElementById("all-finds-body");
+
+      // Catalog browser state
+      const catalogPrefixBar = document.getElementById("catalog-prefix-bar");
+      const catalogSearchInput = document.getElementById("catalog-search");
+      const catalogSortSelect = document.getElementById("catalog-sort");
+      const catalogLimitSelect = document.getElementById("catalog-limit");
+      const catalogMatchCount = document.getElementById("catalog-match-count");
+      const catalogClearBtn = document.getElementById("catalog-clear");
+      const catalogBody = document.getElementById("catalog-body");
+      const catalogPageInfo = document.getElementById("catalog-page-info");
+      const catalogPreview = document.getElementById("catalog-preview");
+      const catFirstBtn = document.getElementById("cat-first");
+      const catPrevBtn = document.getElementById("cat-prev");
+      const catNextBtn = document.getElementById("cat-next");
+      const catLastBtn = document.getElementById("cat-last");
+
+      let catalogState = {
+        loaded: false,
+        loading: false,
+        prefix: "",
+        query: "",
+        sort: "asc",
+        page: 1,
+        limit: 100,
+        totalPages: 1,
+        selectedSku: null,
+        lastData: null,
+      };
+      const previewCache = new Map();
+      let catalogSearchTimer = null;
 
       function esc(str) {
         return String(str ?? "")
@@ -817,6 +1076,8 @@ export function renderDashboardHtml(
       function syncHash() {
         if (activeTab === "all") {
           history.replaceState(null, "", "#all");
+        } else if (activeTab === "catalog") {
+          history.replaceState(null, "", "#catalog");
         } else if (selectedJobId) {
           history.replaceState(null, "", "#job=" + encodeURIComponent(selectedJobId));
         }
@@ -826,6 +1087,8 @@ export function renderDashboardHtml(
         const hash = window.location.hash || "";
         if (hash === "#all") {
           activeTab = "all";
+        } else if (hash === "#catalog") {
+          activeTab = "catalog";
         } else if (hash.startsWith("#job=")) {
           const targetId = decodeURIComponent(hash.slice(5));
           if (allJobs.some((j) => j.id === targetId)) {
@@ -841,14 +1104,252 @@ export function renderDashboardHtml(
         tabJobsBtn.setAttribute("aria-selected", String(tab === "jobs"));
         tabAllBtn.classList.toggle("active", tab === "all");
         tabAllBtn.setAttribute("aria-selected", String(tab === "all"));
+        tabCatalogBtn.classList.toggle("active", tab === "catalog");
+        tabCatalogBtn.setAttribute("aria-selected", String(tab === "catalog"));
         viewJobs.classList.toggle("hidden", tab !== "jobs");
         viewAll.classList.toggle("hidden", tab !== "all");
+        viewCatalog.classList.toggle("hidden", tab !== "catalog");
+
+        if (tabHint) {
+          tabHint.textContent =
+            tab === "catalog"
+              ? "Browse all tracked SKUs by series prefix, search by SKU, or click Preview for live product details."
+              : tab === "all"
+                ? "Search every newly discovered product across all tracked jobs."
+                : "Showing notable jobs (new products or errors). Use ← / → keys to step between jobs.";
+        }
+
         syncHash();
         if (tab === "all") {
           renderAllFinds();
+        } else if (tab === "catalog") {
+          if (!catalogState.loaded) {
+            fetchCatalogSkus();
+          }
         } else {
           renderJobsView();
         }
+      }
+
+      async function fetchCatalogSkus() {
+        catalogState.loading = true;
+        catalogBody.innerHTML =
+          '<tr><td colspan="4" class="empty-state">Loading SKUs...</td></tr>';
+
+        const params = new URLSearchParams({
+          page: String(catalogState.page),
+          limit: String(catalogState.limit),
+          sort: catalogState.sort,
+        });
+        if (catalogState.prefix) params.set("prefix", catalogState.prefix);
+        if (catalogState.query) params.set("q", catalogState.query);
+
+        try {
+          const res = await fetch("/api/skus?" + params.toString());
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          const data = await res.json();
+          catalogState.loaded = true;
+          catalogState.lastData = data;
+          catalogState.page = data.page;
+          catalogState.totalPages = data.totalPages;
+          renderCatalogData(data);
+        } catch (err) {
+          catalogBody.innerHTML =
+            '<tr><td colspan="4" class="empty-state"><strong>Failed to load catalog SKUs</strong>' +
+            esc(err && err.message ? err.message : String(err)) +
+            "</td></tr>";
+        } finally {
+          catalogState.loading = false;
+        }
+      }
+
+      function renderCatalogData(data) {
+        const prefixes = Array.isArray(data.prefixes) ? data.prefixes : [];
+        catalogPrefixBar.innerHTML =
+          '<span class="prefix-label">SKU Series</span>' +
+          '<button type="button" class="prefix-chip' +
+          (!catalogState.prefix ? " active" : "") +
+          '" data-prefix="">All <span class="cnt">' +
+          data.total.toLocaleString("en-US") +
+          "</span></button>" +
+          prefixes
+            .map(
+              (p) =>
+                '<button type="button" class="prefix-chip' +
+                (catalogState.prefix === p.prefix ? " active" : "") +
+                '" data-prefix="' +
+                esc(p.prefix) +
+                '">' +
+                esc(p.prefix) +
+                ' <span class="cnt">' +
+                p.count.toLocaleString("en-US") +
+                "</span></button>",
+            )
+            .join("");
+
+        catalogPrefixBar.querySelectorAll("[data-prefix]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            catalogState.prefix = btn.getAttribute("data-prefix") || "";
+            catalogState.page = 1;
+            fetchCatalogSkus();
+          });
+        });
+
+        const startIdx = data.filteredTotal === 0 ? 0 : (data.page - 1) * data.limit + 1;
+        const endIdx = Math.min(data.filteredTotal, data.page * data.limit);
+        catalogMatchCount.textContent =
+          data.filteredTotal === 0
+            ? "0 matching SKUs"
+            : "Showing " +
+              startIdx.toLocaleString("en-US") +
+              "–" +
+              endIdx.toLocaleString("en-US") +
+              " of " +
+              data.filteredTotal.toLocaleString("en-US");
+        catalogClearBtn.classList.toggle("hidden", !(catalogState.prefix || catalogState.query));
+
+        catalogPageInfo.textContent =
+          "Page " +
+          data.page.toLocaleString("en-US") +
+          " of " +
+          data.totalPages.toLocaleString("en-US");
+        catFirstBtn.disabled = data.page <= 1;
+        catPrevBtn.disabled = data.page <= 1;
+        catNextBtn.disabled = data.page >= data.totalPages;
+        catLastBtn.disabled = data.page >= data.totalPages;
+
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (items.length === 0) {
+          catalogBody.innerHTML =
+            '<tr><td colspan="4" class="empty-state">No tracked SKUs match your filter.</td></tr>';
+          return;
+        }
+
+        catalogBody.innerHTML = items
+          .map((item) => {
+            const cached = previewCache.get(item.sku) || item.product;
+            const isSelected = catalogState.selectedSku === item.sku;
+            const newBadge = item.isNew ? ' <span class="pill pill-new">NEW</span>' : "";
+            const detailHtml = cached
+              ? '<div><a class="prod-link" href="' +
+                esc(item.url) +
+                '" target="_blank" rel="noopener noreferrer">' +
+                esc(cached.name) +
+                '</a></div><div class="sub" style="margin-top:3px;"><span>' +
+                esc(cached.category) +
+                "</span>" +
+                (cached.price ? " · <strong>" + esc(formatPrice(cached)) + "</strong>" : "") +
+                "</div>"
+              : '<span class="muted">Baseline catalog item — click Preview to load live details</span>';
+
+            return (
+              "<tr>" +
+              '<td><code class="sku">' +
+              esc(item.sku) +
+              "</code>" +
+              newBadge +
+              "</td>" +
+              '<td><span class="pill pill-muted">' +
+              esc(item.prefix) +
+              "</span></td>" +
+              "<td>" +
+              detailHtml +
+              "</td>" +
+              '<td><div class="row-actions">' +
+              '<button type="button" class="action-btn' +
+              (isSelected ? " active" : "") +
+              '" data-preview-sku="' +
+              esc(item.sku) +
+              '">Preview</button>' +
+              '<a class="action-btn" href="' +
+              esc(item.url) +
+              '" target="_blank" rel="noopener noreferrer">Open ↗</a>' +
+              "</div></td>" +
+              "</tr>"
+            );
+          })
+          .join("");
+
+        catalogBody.querySelectorAll("[data-preview-sku]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const sku = btn.getAttribute("data-preview-sku");
+            const rowItem = items.find((i) => i.sku === sku);
+            loadSkuPreview(sku, rowItem ? rowItem.product : null);
+          });
+        });
+      }
+
+      async function loadSkuPreview(sku, knownProduct) {
+        if (!sku) return;
+        catalogState.selectedSku = sku;
+        if (catalogState.lastData) {
+          catalogBody.querySelectorAll("[data-preview-sku]").forEach((el) => {
+            el.classList.toggle("active", el.getAttribute("data-preview-sku") === sku);
+          });
+        }
+
+        const existing = previewCache.get(sku) || knownProduct;
+        if (existing) {
+          previewCache.set(sku, existing);
+          renderPreviewCard(existing);
+          return;
+        }
+
+        catalogPreview.innerHTML =
+          '<div class="label">Live SKU Preview</div>' +
+          '<div class="empty-state" style="padding:28px 8px;">' +
+          "<strong>Fetching " +
+          esc(sku) +
+          "...</strong>Loading live metadata from haastooling.com" +
+          "</div>";
+
+        try {
+          const res = await fetch("/api/sku/" + encodeURIComponent(sku));
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          const payload = await res.json();
+          if (!payload.product) throw new Error("No product details returned");
+          previewCache.set(sku, payload.product);
+          renderPreviewCard(payload.product);
+          if (catalogState.lastData) {
+            renderCatalogData(catalogState.lastData);
+          }
+        } catch (err) {
+          catalogPreview.innerHTML =
+            '<div class="label">Live SKU Preview</div>' +
+            '<div class="error-box" style="margin:12px 0 0;"><strong>Preview failed for ' +
+            esc(sku) +
+            ":</strong> " +
+            esc(err && err.message ? err.message : String(err)) +
+            "</div>";
+        }
+      }
+
+      function renderPreviewCard(p) {
+        const trail =
+          Array.isArray(p.breadcrumbs) && p.breadcrumbs.length > 0
+            ? p.breadcrumbs.join(" › ")
+            : p.category || "Haas Tooling";
+        catalogPreview.innerHTML =
+          '<div class="label">Live SKU Preview</div>' +
+          '<div style="margin-top:8px;"><code class="sku">' +
+          esc(p.sku) +
+          "</code></div>" +
+          '<h3 class="preview-title">' +
+          esc(p.name) +
+          "</h3>" +
+          '<div class="preview-trail">' +
+          esc(trail) +
+          "</div>" +
+          '<div class="preview-meta">' +
+          '<span class="price-cell" style="font-size:16px;">' +
+          esc(formatPrice(p)) +
+          "</span>" +
+          availPill(p.availability) +
+          "</div>" +
+          (p.description ? '<p class="preview-desc">' + esc(p.description) + "</p>" : "") +
+          '<a class="preview-open" href="' +
+          esc(p.url) +
+          '" target="_blank" rel="noopener noreferrer">Open on Haas Tooling ↗</a>';
       }
 
       function selectJob(jobId) {
@@ -1210,6 +1711,54 @@ export function renderDashboardHtml(
       // Wire events
       tabJobsBtn.addEventListener("click", () => setTab("jobs"));
       tabAllBtn.addEventListener("click", () => setTab("all"));
+      tabCatalogBtn.addEventListener("click", () => setTab("catalog"));
+      if (cardBrowseSkus) {
+        cardBrowseSkus.addEventListener("click", () => setTab("catalog"));
+      }
+
+      catalogSearchInput.addEventListener("input", (e) => {
+        catalogState.query = e.target.value;
+        catalogState.page = 1;
+        if (catalogSearchTimer) clearTimeout(catalogSearchTimer);
+        catalogSearchTimer = setTimeout(() => fetchCatalogSkus(), 180);
+      });
+      catalogSortSelect.addEventListener("change", (e) => {
+        catalogState.sort = e.target.value;
+        catalogState.page = 1;
+        fetchCatalogSkus();
+      });
+      catalogLimitSelect.addEventListener("change", (e) => {
+        catalogState.limit = Number.parseInt(e.target.value, 10) || 100;
+        catalogState.page = 1;
+        fetchCatalogSkus();
+      });
+      catalogClearBtn.addEventListener("click", () => {
+        catalogState.prefix = "";
+        catalogState.query = "";
+        catalogState.page = 1;
+        catalogSearchInput.value = "";
+        fetchCatalogSkus();
+      });
+      catFirstBtn.addEventListener("click", () => {
+        catalogState.page = 1;
+        fetchCatalogSkus();
+      });
+      catPrevBtn.addEventListener("click", () => {
+        if (catalogState.page > 1) {
+          catalogState.page -= 1;
+          fetchCatalogSkus();
+        }
+      });
+      catNextBtn.addEventListener("click", () => {
+        if (catalogState.page < catalogState.totalPages) {
+          catalogState.page += 1;
+          fetchCatalogSkus();
+        }
+      });
+      catLastBtn.addEventListener("click", () => {
+        catalogState.page = catalogState.totalPages;
+        fetchCatalogSkus();
+      });
 
       document.querySelectorAll("[data-status-filter]").forEach((btn) => {
         btn.addEventListener("click", () => {

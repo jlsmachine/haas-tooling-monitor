@@ -49,6 +49,32 @@ export interface TrackedJob {
 	products: ProductInfo[];
 }
 
+export interface SkuPrefixCount {
+	prefix: string;
+	count: number;
+}
+
+export interface CatalogSkuItem {
+	sku: string;
+	prefix: string;
+	url: string;
+	isNew: boolean;
+	product: ProductInfo | null;
+}
+
+export interface CatalogSkusPage {
+	total: number;
+	filteredTotal: number;
+	page: number;
+	limit: number;
+	totalPages: number;
+	prefix: string;
+	query: string;
+	sort: "asc" | "desc" | "new_first";
+	prefixes: SkuPrefixCount[];
+	items: CatalogSkuItem[];
+}
+
 export interface CheckOptions {
 	dryRun?: boolean;
 	force?: boolean;

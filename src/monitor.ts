@@ -1,6 +1,14 @@
 import { fetchProductDetails, fetchSitemapEntries, type SitemapEntry } from "./haas.ts";
 import { dispatchNotifications } from "./notify.ts";
-import type { CheckOptions, ProductInfo, RunSummary, TrackedJob } from "./types.ts";
+import type {
+	CatalogSkuItem,
+	CatalogSkusPage,
+	CheckOptions,
+	ProductInfo,
+	RunSummary,
+	SkuPrefixCount,
+	TrackedJob,
+} from "./types.ts";
 
 export const KV_SEEN_SKUS = "seen_skus_v1";
 export const KV_RECENT_FINDS = "recent_finds_v1";
@@ -411,4 +419,150 @@ export function parseSkus(raw: string): Set<string> {
 		if (trimmed) set.add(trimmed);
 	}
 	return set;
+}
+
+export function getSkuPrefix(sku: string): string {
+	const dashIdx = sku.indexOf("-");
+	return dashIdx > 0 ? sku.slice(0, dashIdx) : sku;
+}
+
+export function buildProductUrl(sku: string): string {
+	return `https://www.haastooling.com/p/${encodeURIComponent(sku)}`;
+}
+
+export async function getTrackedSkus(env: Env): Promise<string[]> {
+	const raw = await env.CATALOG_KV.get(KV_SEEN_SKUS);
+	if (!raw) return [];
+	return Array.from(parseSkus(raw));
+}
+
+export interface QuerySkusOptions {
+	prefix?: string;
+	query?: string;
+	page?: number;
+	limit?: number;
+	sort?: "asc" | "desc" | "new_first";
+}
+
+export async function queryTrackedSkus(
+	env: Env,
+	options: QuerySkusOptions = {},
+): Promise<CatalogSkusPage> {
+	const [allSkus, recentFinds] = await Promise.all([getTrackedSkus(env), getRecentFinds(env)]);
+
+	const recentBySku = new Map<string, ProductInfo>();
+	for (const prod of recentFinds) {
+		if (!recentBySku.has(prod.sku)) {
+			recentBySku.set(prod.sku, prod);
+		}
+	}
+
+	const prefixCounts = new Map<string, number>();
+	for (const sku of allSkus) {
+		const p = getSkuPrefix(sku);
+		prefixCounts.set(p, (prefixCounts.get(p) ?? 0) + 1);
+	}
+
+	const prefixes: SkuPrefixCount[] = Array.from(prefixCounts.entries())
+		.map(([prefix, count]) => ({ prefix, count }))
+		.sort((a, b) => a.prefix.localeCompare(b.prefix, "en", { numeric: true }));
+
+	const prefixFilter = (options.prefix ?? "").trim();
+	const prefixLower = prefixFilter.toLowerCase();
+	const query = (options.query ?? "").trim();
+	const queryLower = query.toLowerCase();
+	const sort: "asc" | "desc" | "new_first" =
+		options.sort === "desc" || options.sort === "new_first" ? options.sort : "asc";
+
+	const filtered = allSkus.filter((sku) => {
+		if (prefixLower && getSkuPrefix(sku).toLowerCase() !== prefixLower) {
+			return false;
+		}
+		if (!queryLower) return true;
+		if (sku.toLowerCase().includes(queryLower)) return true;
+		const known = recentBySku.get(sku);
+		if (known) {
+			const hay = `${known.name} ${known.category} ${known.breadcrumbs.join(" ")}`.toLowerCase();
+			return hay.includes(queryLower);
+		}
+		return false;
+	});
+
+	filtered.sort((a, b) => {
+		if (sort === "new_first") {
+			const aNew = recentBySku.has(a) ? 0 : 1;
+			const bNew = recentBySku.has(b) ? 0 : 1;
+			if (aNew !== bNew) return aNew - bNew;
+		}
+		const cmp = a.localeCompare(b, "en", { numeric: true });
+		return sort === "desc" ? -cmp : cmp;
+	});
+
+	const limit = Math.min(250, Math.max(10, Number.isFinite(options.limit) ? Number(options.limit) : 100));
+	const totalPages = Math.max(1, Math.ceil(filtered.length / limit));
+	const page = Math.min(totalPages, Math.max(1, Number.isFinite(options.page) ? Number(options.page) : 1));
+	const start = (page - 1) * limit;
+
+	const items: CatalogSkuItem[] = filtered.slice(start, start + limit).map((sku) => {
+		const product = recentBySku.get(sku) ?? null;
+		return {
+			sku,
+			prefix: getSkuPrefix(sku),
+			url: product?.url ?? buildProductUrl(sku),
+			isNew: product !== null,
+			product,
+		};
+	});
+
+	return {
+		total: allSkus.length,
+		filteredTotal: filtered.length,
+		page,
+		limit,
+		totalPages,
+		prefix: prefixFilter,
+		query,
+		sort,
+		prefixes,
+		items,
+	};
+}
+
+const VALID_SKU_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
+
+export async function lookupTrackedSku(
+	env: Env,
+	rawSku: string,
+	fetcher: typeof fetch = fetch,
+): Promise<ProductInfo | null> {
+	const sku = rawSku.trim();
+	if (!VALID_SKU_REGEX.test(sku)) {
+		return null;
+	}
+
+	const [recentFinds, rawSeen] = await Promise.all([
+		getRecentFinds(env),
+		env.CATALOG_KV.get(KV_SEEN_SKUS),
+	]);
+
+	const cached = recentFinds.find((p) => p.sku === sku);
+	if (cached) {
+		return cached;
+	}
+
+	if (!rawSeen) return null;
+	const seenSet = parseSkus(rawSeen);
+	if (!seenSet.has(sku)) {
+		return null;
+	}
+
+	return fetchProductDetails(
+		{
+			sku,
+			url: buildProductUrl(sku),
+			source: "product",
+		},
+		new Date().toISOString(),
+		fetcher,
+	);
 }
