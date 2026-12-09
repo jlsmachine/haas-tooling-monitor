@@ -111,8 +111,9 @@ async function main() {
 		const secretsPath = join(repoRoot, ".secrets.json");
 		if (existsSync(secretsPath)) {
 			try {
-				const secrets = JSON.parse(readFileSync(secretsPath, "utf8"));
-				if (typeof secrets.ADMIN_TOKEN === "string") args.token = secrets.ADMIN_TOKEN;
+				const rawSecrets = readFileSync(secretsPath, "utf8").replace(/^\uFEFF/, "");
+				const secrets = JSON.parse(rawSecrets);
+				if (typeof secrets.ADMIN_TOKEN === "string") args.token = secrets.ADMIN_TOKEN.trim();
 			} catch {
 				// ignore
 			}
