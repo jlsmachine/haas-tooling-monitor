@@ -3,15 +3,23 @@ import { beforeEach, describe, expect, it } from "vite-plus/test";
 import { fetchSitemapEntries, parseProductHtml } from "../src/haas.ts";
 import {
 	getJobHistory,
+	KV_CATALOG_INDEX,
 	KV_JOB_HISTORY,
 	KV_LAST_RUN,
 	KV_RECENT_FINDS,
 	KV_SEEN_SKUS,
 	lookupTrackedSku,
 	runMonitorCheck,
+	saveCatalogIndex,
 } from "../src/monitor.ts";
 import { shouldRunAtLocalHour } from "../src/schedule.ts";
-import type { CatalogSkusPage, ProductInfo, RunSummary, TrackedJob } from "../src/types.ts";
+import type {
+	CatalogIndex,
+	CatalogSkusPage,
+	ProductInfo,
+	RunSummary,
+	TrackedJob,
+} from "../src/types.ts";
 
 const SAMPLE_SITEMAP_V1 = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -120,6 +128,7 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 		await env.CATALOG_KV.delete(KV_RECENT_FINDS);
 		await env.CATALOG_KV.delete(KV_LAST_RUN);
 		await env.CATALOG_KV.delete(KV_JOB_HISTORY);
+		await env.CATALOG_KV.delete(KV_CATALOG_INDEX);
 	});
 
 	it("records notable jobs (new_products and error), skips quiet runs in history, and serves /api/jobs", async () => {
@@ -270,7 +279,7 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 		expect(jobs[0]?.products[0]?.sku).toBe("05-0909");
 	});
 
-	it("serves paginated /api/skus with prefix counts, search, new_first sorting, and safe /api/sku/:sku lookup", async () => {
+	it("serves paginated /api/skus with categories, topCategories, price sorting, search, and safe /api/sku/:sku lookup", async () => {
 		const sampleProduct: ProductInfo = {
 			sku: "05-0909",
 			url: "https://www.haastooling.com/p/05-0909",
@@ -286,30 +295,57 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 			discoveredAt: "2026-12-09T13:00:11.000Z",
 		};
 
+		const catalogIndex: CatalogIndex = {
+			updatedAt: "2026-12-09T14:00:00.000Z",
+			categories: [
+				{ name: "End Mills", topCategory: "Mill Tooling", trail: ["Mill Tooling", "End Mills"] },
+				{
+					name: "Portable EDM",
+					topCategory: "Shop Support",
+					trail: ["Shop Support", "Portable EDM"],
+				},
+			],
+			items: [
+				{ s: "03-0001", n: "1/2 Carbide End Mill", ci: 0, p: "45.00", u: "USD", a: "Available" },
+				{ s: "03-0002", n: "3/4 Carbide End Mill", ci: 0, p: "85.00", u: "USD", a: "Sale" },
+				{
+					s: "09-1268",
+					n: "EDM-2000H Tap Remover",
+					ci: 1,
+					p: "1495.00",
+					u: "USD",
+					a: "Available",
+				},
+			],
+		};
+
 		await env.CATALOG_KV.put(
 			KV_SEEN_SKUS,
-			["00-20-8940", "03-0001", "03-0002", "05-0909", "09-1268"].join("\n"),
+			["03-0001", "03-0002", "05-0909", "09-1268"].join("\n"),
 		);
 		await env.CATALOG_KV.put(KV_RECENT_FINDS, JSON.stringify([sampleProduct]));
+		await saveCatalogIndex(env, catalogIndex);
 
-		const allRes = await SELF.fetch("https://example.com/api/skus?sort=new_first");
+		const allRes = await SELF.fetch("https://example.com/api/skus?sort=price_desc");
 		expect(allRes.status).toBe(200);
 		const allData = (await allRes.json()) as CatalogSkusPage;
-		expect(allData.total).toBe(5);
-		expect(allData.prefixes).toEqual([
-			{ prefix: "00", count: 1 },
-			{ prefix: "03", count: 2 },
-			{ prefix: "05", count: 1 },
-			{ prefix: "09", count: 1 },
-		]);
+		expect(allData.total).toBe(4);
+		expect(allData.populatedCount).toBe(4);
+		expect(allData.topCategories[0]).toEqual({ name: "Mill Tooling", count: 2 });
 		expect(allData.items[0]?.sku).toBe("05-0909");
+		expect(allData.items[0]?.price).toBe("12999.95");
 		expect(allData.items[0]?.isNew).toBe(true);
 
-		const prefixRes = await SELF.fetch("https://example.com/api/skus?prefix=03&q=0002");
-		expect(prefixRes.status).toBe(200);
-		const prefixData = (await prefixRes.json()) as CatalogSkusPage;
-		expect(prefixData.filteredTotal).toBe(1);
-		expect(prefixData.items[0]?.sku).toBe("03-0002");
+		// Filter by topCategory + text query matching product name
+		const millRes = await SELF.fetch(
+			"https://example.com/api/skus?topCategory=Mill%20Tooling&q=3%2F4",
+		);
+		expect(millRes.status).toBe(200);
+		const millData = (await millRes.json()) as CatalogSkusPage;
+		expect(millData.filteredTotal).toBe(1);
+		expect(millData.items[0]?.sku).toBe("03-0002");
+		expect(millData.items[0]?.category).toBe("End Mills");
+		expect(millData.items[0]?.breadcrumbs).toEqual(["Mill Tooling", "End Mills"]);
 
 		// Cached lookup via HTTP endpoint
 		const skuRes = await SELF.fetch("https://example.com/api/sku/05-0909");
@@ -325,6 +361,13 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 		// Untracked or invalid SKUs return 404
 		const unknownRes = await SELF.fetch("https://example.com/api/sku/NOT-TRACKED-999");
 		expect(unknownRes.status).toBe(404);
+
+		// /api/catalog/sync requires ADMIN_TOKEN
+		const syncRes = await SELF.fetch("https://example.com/api/catalog/sync", {
+			method: "POST",
+			body: JSON.stringify(catalogIndex),
+		});
+		expect(syncRes.status).toBe(503);
 	});
 
 	it("protects POST /api/check when ADMIN_TOKEN is missing", async () => {

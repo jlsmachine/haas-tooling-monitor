@@ -5,10 +5,16 @@ import {
 	lookupTrackedSku,
 	queryTrackedSkus,
 	runMonitorCheck,
+	saveCatalogIndex,
 } from "./monitor.ts";
 import { dispatchNotifications } from "./notify.ts";
 import { shouldRunAtLocalHour } from "./schedule.ts";
-import { getOptionalVar, type ProductInfo } from "./types.ts";
+import {
+	getOptionalVar,
+	type CatalogIndex,
+	type CatalogSort,
+	type ProductInfo,
+} from "./types.ts";
 import { renderAtomFeed, renderDashboardHtml } from "./ui.ts";
 
 /**
@@ -89,15 +95,26 @@ export default {
 			}
 
 			if (request.method === "GET" && url.pathname === "/api/skus") {
+				const topCategory = url.searchParams.get("topCategory") ?? "";
+				const category = url.searchParams.get("category") ?? "";
 				const prefix = url.searchParams.get("prefix") ?? "";
 				const query = url.searchParams.get("q") ?? "";
 				const page = Number.parseInt(url.searchParams.get("page") ?? "1", 10);
 				const limit = Number.parseInt(url.searchParams.get("limit") ?? "100", 10);
-				const sortParam = url.searchParams.get("sort");
-				const sort =
-					sortParam === "desc" || sortParam === "new_first" ? sortParam : "asc";
+				const sortParam = url.searchParams.get("sort") as CatalogSort | null;
+				const allowedSorts = new Set<CatalogSort>([
+					"asc",
+					"desc",
+					"new_first",
+					"price_asc",
+					"price_desc",
+				]);
+				const sort: CatalogSort =
+					sortParam && allowedSorts.has(sortParam) ? sortParam : "asc";
 
 				const result = await queryTrackedSkus(env, {
+					topCategory,
+					category,
 					prefix,
 					query,
 					page: Number.isNaN(page) ? 1 : page,
@@ -105,6 +122,58 @@ export default {
 					sort,
 				});
 				return Response.json(result);
+			}
+
+			if (request.method === "POST" && url.pathname === "/api/catalog/sync") {
+				const adminToken = getOptionalVar(env, "ADMIN_TOKEN");
+				if (!adminToken) {
+					return Response.json(
+						{ error: "ADMIN_TOKEN secret is not configured on this Worker." },
+						{ status: 503 },
+					);
+				}
+
+				const authorized = await verifyBearerToken(
+					request.headers.get("Authorization"),
+					adminToken,
+				);
+				if (!authorized) {
+					return Response.json({ error: "Unauthorized" }, { status: 401 });
+				}
+
+				const payload = (await request.json()) as Partial<CatalogIndex>;
+				if (!Array.isArray(payload.categories) || !Array.isArray(payload.items)) {
+					return Response.json(
+						{ error: "Invalid CatalogIndex payload: expected categories[] and items[]" },
+						{ status: 400 },
+					);
+				}
+
+				const normalized: CatalogIndex = {
+					updatedAt:
+						typeof payload.updatedAt === "string" && payload.updatedAt.trim()
+							? payload.updatedAt
+							: new Date().toISOString(),
+					categories: payload.categories,
+					items: payload.items,
+				};
+				await saveCatalogIndex(env, normalized);
+
+				console.log(
+					JSON.stringify({
+						message: "catalog index synced",
+						categories: normalized.categories.length,
+						items: normalized.items.length,
+						updatedAt: normalized.updatedAt,
+					}),
+				);
+
+				return Response.json({
+					ok: true,
+					updatedAt: normalized.updatedAt,
+					categories: normalized.categories.length,
+					items: normalized.items.length,
+				});
 			}
 
 			if (request.method === "GET" && url.pathname.startsWith("/api/sku/")) {

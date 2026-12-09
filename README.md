@@ -12,9 +12,10 @@ A lightweight Cloudflare Worker that monitors [haastooling.com](https://www.haas
   - **Slack** via Incoming Webhook (Block Kit cards)
   - **Windows Desktop Toast Notifications** via [scripts/windows-notifier.ps1](scripts/windows-notifier.ps1) and Task Scheduler
 - **Built-In Dashboard & Feeds:**
-  - `GET /` — Interactive dark-themed dashboard with a **Tracked Jobs** timeline (notable runs with new products or errors), **All Finds** cross-job view, and a **Catalog SKUs** browser (click the Tracked Catalog SKUs card or tab to browse all 11,000+ SKUs by series prefix, search, paginate, and preview live product details)
+  - `GET /` — Interactive dark-themed dashboard with a **Tracked Jobs** timeline (notable runs with new products or errors), **All Finds** cross-job view, and a full **Catalog SKUs** browser (browse all 11,000+ items by top category, subcategory, SKU series, price sort, and full-text search)
   - `GET /api/jobs` & `GET /api/jobs/:id` — JSON API for tracked notable jobs and per-job product lists
-  - `GET /api/skus` & `GET /api/sku/:sku` — Paginated, prefix-filterable catalog SKU browser and on-demand live product preview API
+  - `GET /api/skus` & `GET /api/sku/:sku` — Paginated, category-filterable catalog browser and live product details API
+  - `POST /api/catalog/sync` — Admin endpoint used by `scripts/populate-catalog.mjs` to refresh the full catalog index in KV
   - `GET /api/latest` — JSON endpoint (supports `?since=<ISO_TIMESTAMP>` for local/desktop pollers)
   - `GET /feed.xml` — Atom 1.0 feed of newly discovered products
   - `POST /api/check` — Protected by constant-time `ADMIN_TOKEN` Bearer auth (`?dryRun=true` or `?testNotify=true`)
@@ -136,4 +137,7 @@ npm run typecheck   # Generate Worker binding types and run TypeScript checks
 npm test -- --run   # Run Workers runtime unit & integration tests
 npm run build       # Build production Worker bundle
 npm run dev         # Start local Workers dev server
+
+# Refresh the full 11,000+ SKU catalog index (names, categories, breadcrumbs, prices)
+node scripts/populate-catalog.mjs --worker-url "https://<WORKER_URL>"
 ```

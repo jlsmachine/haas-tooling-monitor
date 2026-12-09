@@ -54,23 +54,70 @@ export interface SkuPrefixCount {
 	count: number;
 }
 
+export interface CategoryCount {
+	name: string;
+	topCategory: string;
+	count: number;
+}
+
+export interface TopCategoryCount {
+	name: string;
+	count: number;
+}
+
+export interface CatalogCategoryDef {
+	name: string;
+	topCategory: string;
+	trail: string[];
+}
+
+export interface CompactCatalogRecord {
+	s: string;
+	n: string;
+	ci: number;
+	p: string | null;
+	u: string | null;
+	a: string | null;
+}
+
+export interface CatalogIndex {
+	updatedAt: string;
+	categories: CatalogCategoryDef[];
+	items: CompactCatalogRecord[];
+}
+
 export interface CatalogSkuItem {
 	sku: string;
 	prefix: string;
 	url: string;
 	isNew: boolean;
+	name: string;
+	category: string;
+	topCategory: string;
+	breadcrumbs: string[];
+	price: string | null;
+	currency: string | null;
+	availability: string | null;
 	product: ProductInfo | null;
 }
 
+export type CatalogSort = "asc" | "desc" | "new_first" | "price_asc" | "price_desc";
+
 export interface CatalogSkusPage {
 	total: number;
+	populatedCount: number;
+	catalogUpdatedAt: string | null;
 	filteredTotal: number;
 	page: number;
 	limit: number;
 	totalPages: number;
+	topCategory: string;
+	category: string;
 	prefix: string;
 	query: string;
-	sort: "asc" | "desc" | "new_first";
+	sort: CatalogSort;
+	topCategories: TopCategoryCount[];
+	categories: CategoryCount[];
 	prefixes: SkuPrefixCount[];
 	items: CatalogSkuItem[];
 }

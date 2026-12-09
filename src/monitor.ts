@@ -1,12 +1,18 @@
 import { fetchProductDetails, fetchSitemapEntries, type SitemapEntry } from "./haas.ts";
 import { dispatchNotifications } from "./notify.ts";
 import type {
+	CatalogCategoryDef,
+	CatalogIndex,
 	CatalogSkuItem,
 	CatalogSkusPage,
+	CatalogSort,
+	CategoryCount,
 	CheckOptions,
+	CompactCatalogRecord,
 	ProductInfo,
 	RunSummary,
 	SkuPrefixCount,
+	TopCategoryCount,
 	TrackedJob,
 } from "./types.ts";
 
@@ -14,6 +20,7 @@ export const KV_SEEN_SKUS = "seen_skus_v1";
 export const KV_RECENT_FINDS = "recent_finds_v1";
 export const KV_LAST_RUN = "last_run_v1";
 export const KV_JOB_HISTORY = "job_history_v1";
+export const KV_CATALOG_INDEX = "catalog_index_v1";
 
 const MAX_ENRICH_PER_RUN = 25;
 const ENRICH_CONCURRENCY = 5;
@@ -156,6 +163,7 @@ export async function runMonitorCheck(env: Env, options: CheckOptions = {}): Pro
 				env.CATALOG_KV.put(KV_RECENT_FINDS, JSON.stringify(updatedRecent)),
 				env.CATALOG_KV.put(KV_JOB_HISTORY, JSON.stringify(updatedJobs)),
 				env.CATALOG_KV.put(KV_LAST_RUN, JSON.stringify(summary)),
+				mergeProductsIntoCatalogIndex(env, enrichedProducts, timestamp),
 			]);
 		}
 
@@ -436,19 +444,98 @@ export async function getTrackedSkus(env: Env): Promise<string[]> {
 	return Array.from(parseSkus(raw));
 }
 
+export async function getCatalogIndex(env: Env): Promise<CatalogIndex | null> {
+	const raw = await env.CATALOG_KV.get(KV_CATALOG_INDEX);
+	if (!raw) return null;
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		if (
+			typeof parsed === "object" &&
+			parsed !== null &&
+			Array.isArray((parsed as CatalogIndex).categories) &&
+			Array.isArray((parsed as CatalogIndex).items)
+		) {
+			return parsed as CatalogIndex;
+		}
+		return null;
+	} catch {
+		return null;
+	}
+}
+
+export async function saveCatalogIndex(env: Env, index: CatalogIndex): Promise<void> {
+	await env.CATALOG_KV.put(KV_CATALOG_INDEX, JSON.stringify(index));
+}
+
+export async function mergeProductsIntoCatalogIndex(
+	env: Env,
+	products: ProductInfo[],
+	updatedAt: string,
+): Promise<void> {
+	if (products.length === 0) return;
+	const existing = await getCatalogIndex(env);
+	if (!existing) return;
+
+	const categories: CatalogCategoryDef[] = [...existing.categories];
+	const catKeyToIdx = new Map<string, number>();
+	categories.forEach((cat, idx) => {
+		catKeyToIdx.set(cat.trail.join(" > "), idx);
+	});
+
+	const itemsBySku = new Map<string, CompactCatalogRecord>();
+	for (const rec of existing.items) {
+		itemsBySku.set(rec.s, rec);
+	}
+
+	for (const p of products) {
+		const trail = p.breadcrumbs.length > 0 ? p.breadcrumbs : [p.category || "Haas Tooling"];
+		const key = trail.join(" > ");
+		let ci = catKeyToIdx.get(key);
+		if (ci === undefined) {
+			ci = categories.length;
+			categories.push({
+				name: p.category || trail[trail.length - 1] || "Haas Tooling",
+				topCategory: trail[0] || p.category || "Haas Tooling",
+				trail,
+			});
+			catKeyToIdx.set(key, ci);
+		}
+		itemsBySku.set(p.sku, {
+			s: p.sku,
+			n: p.name,
+			ci,
+			p: p.price,
+			u: p.currency,
+			a: p.availability,
+		});
+	}
+
+	await saveCatalogIndex(env, {
+		updatedAt,
+		categories,
+		items: Array.from(itemsBySku.values()),
+	});
+}
+
 export interface QuerySkusOptions {
+	topCategory?: string;
+	category?: string;
 	prefix?: string;
 	query?: string;
 	page?: number;
 	limit?: number;
-	sort?: "asc" | "desc" | "new_first";
+	sort?: CatalogSort;
 }
 
 export async function queryTrackedSkus(
 	env: Env,
 	options: QuerySkusOptions = {},
 ): Promise<CatalogSkusPage> {
-	const [allSkus, recentFinds] = await Promise.all([getTrackedSkus(env), getRecentFinds(env)]);
+	const [allSkus, recentFinds, catalogIndex] = await Promise.all([
+		getTrackedSkus(env),
+		getRecentFinds(env),
+		getCatalogIndex(env),
+	]);
 
 	const recentBySku = new Map<string, ProductInfo>();
 	for (const prod of recentFinds) {
@@ -457,44 +544,164 @@ export async function queryTrackedSkus(
 		}
 	}
 
-	const prefixCounts = new Map<string, number>();
-	for (const sku of allSkus) {
-		const p = getSkuPrefix(sku);
-		prefixCounts.set(p, (prefixCounts.get(p) ?? 0) + 1);
+	const indexBySku = new Map<string, CompactCatalogRecord>();
+	const indexCategories = catalogIndex?.categories ?? [];
+	if (catalogIndex) {
+		for (const rec of catalogIndex.items) {
+			indexBySku.set(rec.s, rec);
+		}
 	}
+
+	const topCategoryCounts = new Map<string, number>();
+	const prefixCounts = new Map<string, number>();
+	let populatedCount = 0;
+
+	const hydrated: CatalogSkuItem[] = allSkus.map((sku) => {
+		const prefix = getSkuPrefix(sku);
+		prefixCounts.set(prefix, (prefixCounts.get(prefix) ?? 0) + 1);
+
+		const recent = recentBySku.get(sku) ?? null;
+		const indexed = indexBySku.get(sku) ?? null;
+		const catDef =
+			indexed && indexed.ci >= 0 && indexed.ci < indexCategories.length
+				? indexCategories[indexed.ci]
+				: null;
+
+		let name = `Haas Tooling ${sku}`;
+		let category = "Uncategorized";
+		let topCategory = "Uncategorized";
+		let breadcrumbs: string[] = [];
+		let price: string | null = null;
+		let currency: string | null = null;
+		let availability: string | null = null;
+
+		if (recent) {
+			populatedCount += 1;
+			name = recent.name;
+			breadcrumbs =
+				recent.breadcrumbs.length > 0
+					? recent.breadcrumbs
+					: catDef?.trail ?? (recent.category ? [recent.category] : []);
+			category = recent.category || catDef?.name || "Haas Tooling";
+			topCategory = breadcrumbs[0] || catDef?.topCategory || category;
+			price = recent.price ?? indexed?.p ?? null;
+			currency = recent.currency ?? indexed?.u ?? null;
+			availability = recent.availability ?? indexed?.a ?? null;
+		} else if (indexed) {
+			populatedCount += 1;
+			name = indexed.n;
+			breadcrumbs = catDef ? catDef.trail : [];
+			category = catDef ? catDef.name : "Haas Tooling";
+			topCategory = catDef ? catDef.topCategory : category;
+			price = indexed.p;
+			currency = indexed.u;
+			availability = indexed.a;
+		}
+
+		topCategoryCounts.set(topCategory, (topCategoryCounts.get(topCategory) ?? 0) + 1);
+
+		return {
+			sku,
+			prefix,
+			url: recent?.url ?? buildProductUrl(sku),
+			isNew: recent !== null,
+			name,
+			category,
+			topCategory,
+			breadcrumbs,
+			price,
+			currency,
+			availability,
+			product: recent,
+		};
+	});
+
+	const topCategoryFilter = (options.topCategory ?? "").trim();
+	const topCategoryLower = topCategoryFilter.toLowerCase();
+	const categoryFilter = (options.category ?? "").trim();
+	const categoryLower = categoryFilter.toLowerCase();
+	const prefixFilter = (options.prefix ?? "").trim();
+	const prefixLower = prefixFilter.toLowerCase();
+	const query = (options.query ?? "").trim();
+	const queryLower = query.toLowerCase();
+
+	const validSorts = new Set<CatalogSort>(["asc", "desc", "new_first", "price_asc", "price_desc"]);
+	const sort: CatalogSort = options.sort && validSorts.has(options.sort) ? options.sort : "asc";
+
+	// Build subcategory list scoped to selected topCategory (if any)
+	const subCategoryCounts = new Map<string, CategoryCount>();
+	for (const item of hydrated) {
+		if (topCategoryLower && item.topCategory.toLowerCase() !== topCategoryLower) {
+			continue;
+		}
+		const key = `${item.topCategory}::${item.category}`;
+		const existing = subCategoryCounts.get(key);
+		if (existing) {
+			existing.count += 1;
+		} else {
+			subCategoryCounts.set(key, {
+				name: item.category,
+				topCategory: item.topCategory,
+				count: 1,
+			});
+		}
+	}
+
+	const topCategories: TopCategoryCount[] = Array.from(topCategoryCounts.entries())
+		.map(([name, count]) => ({ name, count }))
+		.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
+	const categories: CategoryCount[] = Array.from(subCategoryCounts.values()).sort((a, b) =>
+		a.name.localeCompare(b.name),
+	);
 
 	const prefixes: SkuPrefixCount[] = Array.from(prefixCounts.entries())
 		.map(([prefix, count]) => ({ prefix, count }))
 		.sort((a, b) => a.prefix.localeCompare(b.prefix, "en", { numeric: true }));
 
-	const prefixFilter = (options.prefix ?? "").trim();
-	const prefixLower = prefixFilter.toLowerCase();
-	const query = (options.query ?? "").trim();
-	const queryLower = query.toLowerCase();
-	const sort: "asc" | "desc" | "new_first" =
-		options.sort === "desc" || options.sort === "new_first" ? options.sort : "asc";
-
-	const filtered = allSkus.filter((sku) => {
-		if (prefixLower && getSkuPrefix(sku).toLowerCase() !== prefixLower) {
+	const filtered = hydrated.filter((item) => {
+		if (topCategoryLower && item.topCategory.toLowerCase() !== topCategoryLower) {
+			return false;
+		}
+		if (categoryLower && item.category.toLowerCase() !== categoryLower) {
+			return false;
+		}
+		if (prefixLower && item.prefix.toLowerCase() !== prefixLower) {
 			return false;
 		}
 		if (!queryLower) return true;
-		if (sku.toLowerCase().includes(queryLower)) return true;
-		const known = recentBySku.get(sku);
-		if (known) {
-			const hay = `${known.name} ${known.category} ${known.breadcrumbs.join(" ")}`.toLowerCase();
-			return hay.includes(queryLower);
-		}
-		return false;
+		const hay = [
+			item.sku,
+			item.name,
+			item.category,
+			item.topCategory,
+			...item.breadcrumbs,
+			item.availability ?? "",
+		]
+			.join(" ")
+			.toLowerCase();
+		return hay.includes(queryLower);
 	});
+
+	const parsePriceNum = (p: string | null): number => {
+		if (!p) return Number.NaN;
+		return Number.parseFloat(p);
+	};
 
 	filtered.sort((a, b) => {
 		if (sort === "new_first") {
-			const aNew = recentBySku.has(a) ? 0 : 1;
-			const bNew = recentBySku.has(b) ? 0 : 1;
-			if (aNew !== bNew) return aNew - bNew;
+			if (a.isNew !== b.isNew) return a.isNew ? -1 : 1;
+		} else if (sort === "price_asc" || sort === "price_desc") {
+			const pa = parsePriceNum(a.price);
+			const pb = parsePriceNum(b.price);
+			const aMissing = Number.isNaN(pa);
+			const bMissing = Number.isNaN(pb);
+			if (aMissing !== bMissing) return aMissing ? 1 : -1;
+			if (!aMissing && !bMissing && pa !== pb) {
+				return sort === "price_asc" ? pa - pb : pb - pa;
+			}
 		}
-		const cmp = a.localeCompare(b, "en", { numeric: true });
+		const cmp = a.sku.localeCompare(b.sku, "en", { numeric: true });
 		return sort === "desc" ? -cmp : cmp;
 	});
 
@@ -503,28 +710,23 @@ export async function queryTrackedSkus(
 	const page = Math.min(totalPages, Math.max(1, Number.isFinite(options.page) ? Number(options.page) : 1));
 	const start = (page - 1) * limit;
 
-	const items: CatalogSkuItem[] = filtered.slice(start, start + limit).map((sku) => {
-		const product = recentBySku.get(sku) ?? null;
-		return {
-			sku,
-			prefix: getSkuPrefix(sku),
-			url: product?.url ?? buildProductUrl(sku),
-			isNew: product !== null,
-			product,
-		};
-	});
-
 	return {
 		total: allSkus.length,
+		populatedCount,
+		catalogUpdatedAt: catalogIndex?.updatedAt ?? null,
 		filteredTotal: filtered.length,
 		page,
 		limit,
 		totalPages,
+		topCategory: topCategoryFilter,
+		category: categoryFilter,
 		prefix: prefixFilter,
 		query,
 		sort,
+		topCategories,
+		categories,
 		prefixes,
-		items,
+		items: filtered.slice(start, start + limit),
 	};
 }
 
