@@ -95,6 +95,63 @@ export async function fetchSitemapEntries(
 }
 
 /**
+ * Queries haastooling.com's public searchProducts API for the Service Parts catalog
+ * (`hpecomm-svc`) and returns all service part SKU entries.
+ */
+export async function fetchServicePartEntries(
+	searchApiUrl: string,
+	fetcher: typeof fetch = fetch,
+): Promise<SitemapEntry[]> {
+	const entries = new Map<string, SitemapEntry>();
+	const pageSize = 200;
+	let currentPage = 0;
+	let totalPages = 1;
+	const maxPages = 15;
+
+	while (currentPage < totalPages && currentPage < maxPages) {
+		const body = JSON.stringify([
+			{
+				query: ":relevance:category:hpecomm-svc",
+				currentPage,
+				pageSize,
+			},
+		]);
+		const url = `${searchApiUrl}?body=${encodeURIComponent(body)}`;
+		const response = await fetcher(url, {
+			headers: {
+				"User-Agent": USER_AGENT,
+				Accept: "application/json",
+			},
+		});
+
+		if (!response.ok) {
+			throw new Error(`Failed to fetch service parts API ${searchApiUrl}: HTTP ${response.status}`);
+		}
+
+		const data = (await response.json()) as {
+			pagination?: { totalPages?: number };
+			products?: Array<{ code?: string }>;
+		};
+		totalPages = Number(data.pagination?.totalPages ?? 1);
+
+		for (const item of data.products ?? []) {
+			const sku = typeof item.code === "string" ? item.code.trim() : "";
+			if (sku && !entries.has(sku)) {
+				entries.set(sku, {
+					sku,
+					url: `https://www.haastooling.com/p/${encodeURIComponent(sku)}`,
+					source: "service-part",
+				});
+			}
+		}
+
+		currentPage += 1;
+	}
+
+	return Array.from(entries.values());
+}
+
+/**
  * Fetches a single product page and extracts structured product details from JSON-LD and meta tags.
  */
 export async function fetchProductDetails(
@@ -261,6 +318,14 @@ export function parseProductHtml(
 		const ogImage = extractMetaContent(html, "property", "og:image");
 		if (ogImage && /^https?:\/\//i.test(ogImage)) {
 			image = ogImage;
+		}
+	}
+
+	if (entry.source === "service-part") {
+		if (breadcrumbs.length === 0) {
+			breadcrumbs = category && category !== "Service Parts" ? ["Service Parts", category] : ["Service Parts"];
+		} else if (breadcrumbs[0]?.toLowerCase() !== "service parts") {
+			breadcrumbs = ["Service Parts", ...breadcrumbs];
 		}
 	}
 

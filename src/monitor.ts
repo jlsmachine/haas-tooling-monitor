@@ -1,4 +1,9 @@
-import { fetchProductDetails, fetchSitemapEntries, type SitemapEntry } from "./haas.ts";
+import {
+	fetchProductDetails,
+	fetchServicePartEntries,
+	fetchSitemapEntries,
+	type SitemapEntry,
+} from "./haas.ts";
 import { dispatchNotifications } from "./notify.ts";
 import type {
 	CatalogCategoryDef,
@@ -346,15 +351,13 @@ async function loadAllSitemaps(env: Env, fetcher: typeof fetch): Promise<Sitemap
 	}
 
 	if (env.INCLUDE_SERVICE_PARTS.trim().toLowerCase() === "true") {
-		const serviceParts = await fetchSitemapEntries(
-			env.SERVICE_PARTS_SITEMAP_URL,
-			"service-part",
-			fetcher,
-		);
+		const serviceUrl = env.SERVICE_PARTS_SITEMAP_URL.trim();
+		const serviceParts = serviceUrl.includes("searchProducts")
+			? await fetchServicePartEntries(serviceUrl, fetcher)
+			: await fetchSitemapEntries(serviceUrl, "service-part", fetcher);
 		for (const entry of serviceParts) {
-			if (!bySku.has(entry.sku)) {
-				bySku.set(entry.sku, entry);
-			}
+			// Tag matching SKUs as service-part even if they also appear in product-sitemap-en.xml
+			bySku.set(entry.sku, entry);
 		}
 	}
 

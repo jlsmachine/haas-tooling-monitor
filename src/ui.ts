@@ -257,6 +257,7 @@ export function renderDashboardHtml(
     .pill-warn { background: var(--warn-soft); color: var(--warn-text); }
     .pill-error { background: var(--err-soft); color: var(--err-text); }
     .pill-muted { background: #27272a; color: var(--text-muted); }
+    .pill-svc { background: rgba(59, 130, 246, 0.16); color: #60a5fa; }
 
     /* Mode Tabs */
     .tabs-bar {
@@ -805,7 +806,7 @@ export function renderDashboardHtml(
       <button id="card-browse-skus" type="button" class="card card-clickable" title="Click to browse all tracked catalog SKUs">
         <div class="label">Tracked Catalog SKUs</div>
         <div class="value">${escapeHtml(totalTracked)}</div>
-        <div class="sub"><span>From product-sitemap-en.xml</span><span class="card-cta">Browse →</span></div>
+        <div class="sub"><span>Tooling &amp; Service Parts</span><span class="card-cta">Browse →</span></div>
       </button>
       <div class="card">
         <div class="label">Check Schedule</div>
@@ -1303,6 +1304,10 @@ export function renderDashboardHtml(
             const availability = (cached && cached.availability) || item.availability;
             const isSelected = catalogState.selectedSku === item.sku;
             const newBadge = item.isNew ? ' <span class="pill pill-new">NEW</span>' : "";
+            const svcBadge =
+              item.topCategory === "Service Parts"
+                ? ' <span class="pill pill-svc">Service Part</span>'
+                : "";
 
             return (
               "<tr>" +
@@ -1310,6 +1315,7 @@ export function renderDashboardHtml(
               esc(item.sku) +
               "</code>" +
               newBadge +
+              svcBadge +
               "</td>" +
               '<td><a class="prod-link" href="' +
               esc(item.url) +

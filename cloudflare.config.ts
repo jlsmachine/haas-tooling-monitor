@@ -28,9 +28,9 @@ export default defineConfig({
 			CHECK_HOURS: bindings.text("8,12,16"),
 			SITEMAP_URL: bindings.text("https://www.haastooling.com/sitemaps/product-sitemap-en.xml"),
 			SERVICE_PARTS_SITEMAP_URL: bindings.text(
-				"https://www.haastooling.com/sitemaps/service-parts-sitemap-en.xml",
+				"https://www.haastooling.com/api/commerce/product/searchProducts",
 			),
-			INCLUDE_SERVICE_PARTS: bindings.text("false"),
+			INCLUDE_SERVICE_PARTS: bindings.text("true"),
 			CATEGORY_FILTER: bindings.text(""),
 			EMAIL_FROM: bindings.text("Haas Tooling Monitor <onboarding@resend.dev>"),
 			EMAIL_TO: bindings.text(""),

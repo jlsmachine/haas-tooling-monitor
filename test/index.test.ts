@@ -134,6 +134,7 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 	it("records notable jobs (new_products and error), skips quiet runs in history, and serves /api/jobs", async () => {
 		const postedUrls: string[] = [];
 		let currentSitemap = SAMPLE_SITEMAP_V1;
+		let includeNewServicePart = false;
 		let failSitemap = false;
 
 		const mockFetch: typeof fetch = async (input) => {
@@ -144,8 +145,20 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 				}
 				return new Response(currentSitemap, { status: 200 });
 			}
+			if (url.includes("searchProducts")) {
+				const svcProducts = includeNewServicePart
+					? [{ code: "93-9136" }]
+					: [];
+				return Response.json({ pagination: { totalPages: 1 }, products: svcProducts });
+			}
 			if (url.endsWith("/p/09-1268")) {
 				return new Response(SAMPLE_PRODUCT_HTML, { status: 200 });
+			}
+			if (url.endsWith("/p/93-9136")) {
+				return new Response(
+					`<html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"GAUGE, HYDRAULIC","sku":"93-9136","category":"Hydraulics"}</script><script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home"},{"@type":"ListItem","position":2,"name":"Hydraulics"}]}</script></head></html>`,
+					{ status: 200 },
+				);
 			}
 			if (
 				url === "https://api.resend.com/emails" ||
@@ -175,16 +188,17 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 		expect(run1.totalSkus).toBe(2);
 		expect(postedUrls).toHaveLength(0);
 
-		// Run 2: new SKU appears -> enriched, notified on all 3 channels, recorded in job history
+		// Run 2: new tooling SKU + new service part SKU appear -> enriched, notified on all 3 channels, recorded in job history
 		currentSitemap = SAMPLE_SITEMAP_V2;
+		includeNewServicePart = true;
 		const run2 = await runMonitorCheck(testEnv, {
 			now: new Date("2026-12-05T17:00:00Z"),
 			trigger: "cron",
 			fetcher: mockFetch,
 		});
 		expect(run2.status).toBe("new_products");
-		expect(run2.newCount).toBe(1);
-		expect(run2.matchedCount).toBe(1);
+		expect(run2.newCount).toBe(2);
+		expect(run2.matchedCount).toBe(2);
 		expect(run2.notifiedChannels.every((c) => c.status === "sent")).toBe(true);
 		expect(postedUrls).toHaveLength(3);
 
@@ -213,7 +227,9 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 		expect(jobsJson.count).toBe(2);
 		expect(jobsJson.jobs[0]?.status).toBe("error");
 		expect(jobsJson.jobs[1]?.status).toBe("new_products");
-		expect(jobsJson.jobs[1]?.products[0]?.sku).toBe("09-1268");
+		expect(jobsJson.jobs[1]?.products.map((p) => p.sku)).toEqual(["09-1268", "93-9136"]);
+		expect(jobsJson.jobs[1]?.products[1]?.source).toBe("service-part");
+		expect(jobsJson.jobs[1]?.products[1]?.breadcrumbs).toEqual(["Service Parts", "Hydraulics"]);
 
 		// Verify /api/jobs/:id lookup and 404
 		const detailRes = await SELF.fetch(`https://example.com/api/jobs/${jobsJson.jobs[1]?.id}`);
@@ -237,7 +253,7 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 		const latestRes = await SELF.fetch("https://example.com/api/latest?since=2026-12-05T16:00:00Z");
 		expect(latestRes.status).toBe(200);
 		const latestJson = (await latestRes.json()) as { count: number; recentFinds: Array<{ sku: string }> };
-		expect(latestJson.count).toBe(1);
+		expect(latestJson.count).toBe(2);
 		expect(latestJson.recentFinds[0]?.sku).toBe("09-1268");
 
 		const feedRes = await SELF.fetch("https://example.com/feed.xml");

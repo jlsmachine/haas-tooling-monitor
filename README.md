@@ -86,7 +86,7 @@ npx cf deploy --secrets-file .secrets.json
 | `TIMEZONE` | `cloudflare.config.ts` | IANA timezone for local check hours (default: `America/New_York`) |
 | `CHECK_HOURS` | `cloudflare.config.ts` | Comma-separated 24-hour local check hours (default: `8,12,16`) |
 | `CATEGORY_FILTER` | `cloudflare.config.ts` | Optional comma-separated keyword/category filter (e.g. `"End Mills,Workholding"`). Empty = all products |
-| `INCLUDE_SERVICE_PARTS` | `cloudflare.config.ts` | Set to `"true"` to also monitor `service-parts-sitemap-en.xml` |
+| `INCLUDE_SERVICE_PARTS` | `cloudflare.config.ts` | Enabled (`"true"`) by default to also monitor Haas Service Parts (`hpecomm-svc`) alongside tooling |
 
 ---
 

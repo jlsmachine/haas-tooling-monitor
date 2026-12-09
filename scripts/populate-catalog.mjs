@@ -120,16 +120,45 @@ async function main() {
 		}
 	}
 
-	console.log("1/4 Fetching Haas Tooling category tree & product sitemap...");
+	console.log("1/4 Fetching Haas Tooling category tree, service parts list, & product sitemap...");
 	const [categoryTree, sitemapEntries] = await Promise.all([
 		fetchJsonWithRetry(HAAS_CATEGORIES_URL),
 		fetchSitemapEntries(HAAS_SITEMAP_URL, "product"),
 	]);
 
+	// Fetch all active Service Parts from searchProducts (hpecomm-svc)
+	const servicePartMeta = new Map();
+	{
+		let page = 0;
+		let totalPages = 1;
+		while (page < totalPages && page < 15) {
+			const body = JSON.stringify([
+				{ query: ":relevance:category:hpecomm-svc", currentPage: page, pageSize: PAGE_SIZE },
+			]);
+			const data = await fetchJsonWithRetry(`${HAAS_SEARCH_URL}?body=${encodeURIComponent(body)}`);
+			totalPages = Number(data?.pagination?.totalPages ?? 1);
+			for (const p of data?.products ?? []) {
+				if (p?.code) servicePartMeta.set(p.code, p);
+			}
+			page += 1;
+		}
+	}
+
 	const leaves = collectLeafCategories(categoryTree);
 	const sitemapBySku = new Map(sitemapEntries.map((e) => [e.sku, e]));
+	for (const sku of servicePartMeta.keys()) {
+		if (!sitemapBySku.has(sku)) {
+			const entry = {
+				sku,
+				url: `https://www.haastooling.com/p/${encodeURIComponent(sku)}`,
+				source: "service-part",
+			};
+			sitemapBySku.set(sku, entry);
+			sitemapEntries.push(entry);
+		}
+	}
 	console.log(
-		`    Found ${leaves.length} leaf categories and ${sitemapEntries.length} sitemap SKUs.`,
+		`    Found ${leaves.length} leaf categories, ${servicePartMeta.size} service parts, and ${sitemapEntries.length} total SKUs.`,
 	);
 
 	// Category table + deduplicated records keyed by SKU
@@ -217,21 +246,30 @@ async function main() {
 	const nowIso = new Date().toISOString();
 
 	await runPool(missingEntries, CONCURRENCY, async (entry) => {
-		const info = await fetchProductDetails(entry, nowIso);
-		const trail =
-			info.breadcrumbs.length > 0 ? info.breadcrumbs : [info.category || "Haas Tooling"];
-		const ci = ensureCategory(
-			info.category || trail[trail.length - 1] || "Haas Tooling",
-			trail[0] || info.category || "Haas Tooling",
-			trail,
+		const isSvc = servicePartMeta.has(entry.sku) || entry.sku.startsWith("93-");
+		const svcApiProd = servicePartMeta.get(entry.sku);
+		const info = await fetchProductDetails(
+			{ ...entry, source: isSvc ? "service-part" : entry.source },
+			nowIso,
 		);
+		let trail =
+			info.breadcrumbs.length > 0 ? info.breadcrumbs : [info.category || "Haas Tooling"];
+		if (isSvc && trail[0]?.toLowerCase() !== "service parts") {
+			trail = ["Service Parts", ...trail];
+		}
+		const leafName =
+			info.category && info.category !== "Service Parts"
+				? info.category
+				: trail[trail.length - 1] || "Service Parts";
+		const ci = ensureCategory(leafName, trail[0] || "Haas Tooling", trail);
+		const apiPrice = svcApiProd ? formatPriceValue(svcApiProd.price) : { price: null, currency: null };
 		recordsBySku.set(entry.sku, {
 			s: entry.sku,
-			n: info.name,
+			n: info.name || svcApiProd?.name || `Haas Tooling ${entry.sku}`,
 			ci,
-			p: info.price,
-			u: info.currency,
-			a: info.availability,
+			p: info.price ?? apiPrice.price,
+			u: info.currency ?? apiPrice.currency,
+			a: info.availability ?? (svcApiProd ? deriveStatus(svcApiProd) : null),
 		});
 		enrichedMissing += 1;
 		if (enrichedMissing % 50 === 0 || enrichedMissing === missingEntries.length) {
