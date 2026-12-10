@@ -1,4 +1,5 @@
 import {
+	fetchLiveStockForSku,
 	fetchProductDetails,
 	fetchServicePartEntries,
 	fetchSitemapEntries,
@@ -20,6 +21,7 @@ import type {
 	ProductInfo,
 	RunSummary,
 	SkuPrefixCount,
+	StockInfo,
 	TopCategoryCount,
 	TrackedJob,
 } from "./types.ts";
@@ -693,6 +695,10 @@ export async function queryTrackedSkus(
 			recent?.source,
 		);
 		const activePrice = pricing.salePrice ?? pricing.originalPrice;
+		const onSale =
+			pricing.salePrice !== null ||
+			(snapshotEntry !== null && snapshotEntry[2] === 1) ||
+			(availability !== null && availability.toLowerCase().includes("sale"));
 
 		topCategoryCounts.set(topCategory, (topCategoryCounts.get(topCategory) ?? 0) + 1);
 
@@ -711,8 +717,13 @@ export async function queryTrackedSkus(
 			saleSavingsPct: pricing.saleSavingsPct,
 			winnersCirclePrice: pricing.winnersCirclePrice,
 			winnersCircleSavingsPct: pricing.winnersCircleSavingsPct,
+			onSale,
 			currency,
 			availability,
+			stockQty: recent?.stockQty ?? null,
+			stockStatus: recent?.stockStatus ?? null,
+			isStockRounded: recent?.isStockRounded,
+			backorderDate: recent?.backorderDate ?? null,
 			product: recent,
 		};
 	});
@@ -882,4 +893,88 @@ export async function lookupTrackedSku(
 		new Date().toISOString(),
 		fetcher,
 	);
+}
+
+const MAX_STOCK_BATCH = 10;
+const STOCK_CACHE_TTL_SECONDS = 1800;
+
+/**
+ * Fetches live stock quantities and backorder estimated dates for up to 10 tracked SKUs,
+ * using Cloudflare's Edge Cache (`caches.default`) per SKU for 30 minutes.
+ */
+export async function lookupTrackedStockBatch(
+	env: Env,
+	rawSkus: string[],
+	ctx?: ExecutionContext,
+	fetcher: typeof fetch = fetch,
+): Promise<Record<string, StockInfo>> {
+	const cleaned = Array.from(
+		new Set(
+			rawSkus
+				.map((s) => s.trim())
+				.filter((s) => VALID_SKU_REGEX.test(s)),
+		),
+	).slice(0, MAX_STOCK_BATCH);
+
+	if (cleaned.length === 0) return {};
+
+	const rawSeen = await env.CATALOG_KV.get(KV_SEEN_SKUS);
+	if (!rawSeen) return {};
+	const seenSet = parseSkus(rawSeen);
+	const allowed = cleaned.filter((sku) => seenSet.has(sku));
+	if (allowed.length === 0) return {};
+
+	const cache = typeof caches !== "undefined" ? caches.default : null;
+	const result: Record<string, StockInfo> = {};
+	const uncached: string[] = [];
+
+	if (cache) {
+		await Promise.all(
+			allowed.map(async (sku) => {
+				const cacheKey = new Request(
+					`https://stock-cache.haas-monitor.internal/v1/sku/${encodeURIComponent(sku)}`,
+				);
+				try {
+					const hit = await cache.match(cacheKey);
+					if (hit) {
+						result[sku] = (await hit.json()) as StockInfo;
+						return;
+					}
+				} catch {
+					// Fallback to live fetch
+				}
+				uncached.push(sku);
+			}),
+		);
+	} else {
+		uncached.push(...allowed);
+	}
+
+	if (uncached.length > 0) {
+		const liveInfos = await Promise.all(
+			uncached.map((sku) => fetchLiveStockForSku(sku, fetcher)),
+		);
+		for (const info of liveInfos) {
+			result[info.sku] = info;
+			if (cache && info.stockStatus !== null) {
+				const cacheKey = new Request(
+					`https://stock-cache.haas-monitor.internal/v1/sku/${encodeURIComponent(info.sku)}`,
+				);
+				const cacheResp = new Response(JSON.stringify(info), {
+					headers: {
+						"Content-Type": "application/json",
+						"Cache-Control": `public, max-age=${STOCK_CACHE_TTL_SECONDS}`,
+					},
+				});
+				const putPromise = cache.put(cacheKey, cacheResp).catch(() => undefined);
+				if (ctx) {
+					ctx.waitUntil(putPromise);
+				} else {
+					await putPromise;
+				}
+			}
+		}
+	}
+
+	return result;
 }

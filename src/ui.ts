@@ -105,17 +105,20 @@ export function renderDashboardHtml(
 
 	const enrichProductPricing = (product: ProductInfo) => {
 		const topCat = product.breadcrumbs[0] ?? product.category ?? "Haas Tooling";
+		const snap = priceSnapshot?.[product.sku];
 		const pricing = computePricingBreakdown(
 			product.sku,
 			topCat,
 			product.price,
-			priceSnapshot?.[product.sku],
+			snap,
 			winnersCircleDiscountPct,
 			product.source,
 		);
+		const onSale = pricing.salePrice !== null || (snap !== undefined && snap[2] === 1);
 		return {
 			...product,
 			...pricing,
+			onSale,
 			formattedTime: formatLocalTime(product.discoveredAt, timeZone),
 			jobId: jobTimestampToId.get(product.discoveredAt) ?? null,
 		};
@@ -664,6 +667,13 @@ export function renderDashboardHtml(
     .price-cell { white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
     .price-stack { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
     .price-strike { color: var(--text-muted); text-decoration: line-through; font-weight: 400; }
+    .status-stack { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+    .pill svg { width: 12px; height: 12px; flex-shrink: 0; }
+    .pill-sale {
+      background: rgba(220, 38, 38, 0.22);
+      border: 1px solid rgba(248, 113, 113, 0.45);
+      color: #fca5a5;
+    }
     .muted { color: var(--text-muted); }
 
     .job-jump-btn {
@@ -1258,9 +1268,9 @@ export function renderDashboardHtml(
           <option value="price_desc">Price: High → Low</option>
         </select>
         <select id="catalog-limit" class="cat-select" style="flex:0 1 115px;">
-          <option value="50">50 / page</option>
-          <option value="100" selected>100 / page</option>
-          <option value="250">250 / page</option>
+          <option value="25">25 / page</option>
+          <option value="50" selected>50 / page</option>
+          <option value="100">100 / page</option>
         </select>
         <div class="toolbar-meta">
           <button id="btn-watch-current-cat" type="button" class="watch-btn hidden"></button>
@@ -1434,11 +1444,13 @@ export function renderDashboardHtml(
         query: "",
         sort: "asc",
         page: 1,
-        limit: 100,
+        limit: 50,
         totalPages: 1,
         lastData: null,
       };
       let catalogSearchTimer = null;
+      const liveStockCache = new Map();
+      let stockHydrateGen = 0;
 
       function esc(str) {
         return String(str ?? "")
@@ -1735,19 +1747,170 @@ export function renderDashboardHtml(
         return origCell + saleCell + wcCell;
       }
 
-      function availPill(availability) {
-        if (!availability) return '<span class="muted">—</span>';
-        const lower = availability.toLowerCase();
-        const cls = lower.includes("in stock") || lower.includes("available")
-          ? "pill-ok"
-          : lower.includes("sale")
-            ? "pill-new"
-            : lower.includes("back") || lower.includes("pre")
-              ? "pill-warn"
-              : lower.includes("out") || lower.includes("discontinued")
-                ? "pill-error"
-                : "pill-muted";
-        return '<span class="pill ' + cls + '">' + esc(availability) + "</span>";
+      const ICON_CHECK =
+        '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M5.5 8.2 7.2 10l3.5-3.8"/></svg>';
+      const ICON_CLOCK =
+        '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.6V8l2.3 1.4"/></svg>';
+      const ICON_TAG =
+        '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8.4V3.5a1 1 0 0 1 1-1h4.9l5.1 5.1a1.2 1.2 0 0 1 0 1.7l-3.2 3.2a1.2 1.2 0 0 1-1.7 0L2.5 8.4Z"/><circle cx="5.8" cy="5.8" r="0.9" fill="currentColor" stroke="none"/></svg>';
+      const ICON_X =
+        '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M5.8 5.8 10.2 10.2M10.2 5.8 5.8 10.2"/></svg>';
+
+      function formatBackorderDate(isoDate) {
+        if (!isoDate) return null;
+        const parts = String(isoDate).split("-");
+        if (parts.length !== 3) return isoDate;
+        const dt = new Date(
+          Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])),
+        );
+        if (Number.isNaN(dt.getTime())) return isoDate;
+        return new Intl.DateTimeFormat("en-US", {
+          timeZone: "UTC",
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+        }).format(dt);
+      }
+
+      function renderStatusBadges(item, liveOverride) {
+        const live = liveOverride || liveStockCache.get(item.sku) || null;
+        const stockStatus = (live && live.stockStatus) || item.stockStatus || null;
+        const stockQty =
+          live && typeof live.stockQty === "number"
+            ? live.stockQty
+            : typeof item.stockQty === "number"
+              ? item.stockQty
+              : null;
+        const isRounded = Boolean((live && live.isStockRounded) || item.isStockRounded);
+        const backorderDate = (live && live.backorderDate) || item.backorderDate || null;
+        const discontinued = Boolean(live && live.discontinued);
+        const onSale = Boolean(item.onSale || item.salePrice);
+
+        let availHtml = "";
+        const fallbackLower = String(item.availability || "").toLowerCase();
+
+        if (discontinued || stockStatus === "DISCONTINUED" || fallbackLower.includes("discontinued")) {
+          availHtml = '<span class="pill pill-error">' + ICON_X + "Discontinued</span>";
+        } else if (
+          stockStatus === "BACKORDER" ||
+          (stockStatus === null && fallbackLower.includes("back"))
+        ) {
+          const formattedDate = formatBackorderDate(backorderDate);
+          const dateLabel = formattedDate
+            ? "Backorder · Est. " + esc(formattedDate)
+            : live
+              ? "Backorder · Date TBD"
+              : "Backorder";
+          availHtml = '<span class="pill pill-warn">' + ICON_CLOCK + dateLabel + "</span>";
+        } else if (
+          stockStatus === "OUTOFSTOCK" ||
+          (stockStatus === null && fallbackLower.includes("out"))
+        ) {
+          availHtml = '<span class="pill pill-error">' + ICON_X + "Out of Stock</span>";
+        } else if (
+          stockStatus === "INSTOCK" ||
+          stockStatus === "LOWSTOCK" ||
+          (stockQty !== null && stockQty > 0)
+        ) {
+          const qtyLabel =
+            stockQty !== null
+              ? stockQty.toLocaleString("en-US") + (isRounded ? "+ Available" : " Available")
+              : "Available";
+          availHtml = '<span class="pill pill-ok">' + ICON_CHECK + esc(qtyLabel) + "</span>";
+        } else if (fallbackLower.includes("in stock") || fallbackLower.includes("available")) {
+          availHtml = '<span class="pill pill-ok">' + ICON_CHECK + "Available</span>";
+        } else if (!live) {
+          availHtml = '<span class="pill pill-muted">Checking stock…</span>';
+        } else {
+          availHtml = '<span class="muted">—</span>';
+        }
+
+        const saleHtml = onSale
+          ? '<span class="pill pill-sale" title="Item is currently on sale">' +
+            ICON_TAG +
+            "Sale</span>"
+          : "";
+
+        return '<div class="status-stack">' + availHtml + saleHtml + "</div>";
+      }
+
+      function renderStatusCell(item) {
+        const onSale = item.onSale || item.salePrice ? "1" : "0";
+        return (
+          '<td data-stock-cell="' +
+          esc(item.sku) +
+          '" data-on-sale="' +
+          onSale +
+          '" data-avail="' +
+          esc(item.availability || "") +
+          '">' +
+          renderStatusBadges(item, null) +
+          "</td>"
+        );
+      }
+
+      async function hydrateVisibleStock(items) {
+        const gen = ++stockHydrateGen;
+        const missing = [];
+        const seen = new Set();
+        for (const item of items) {
+          if (!item || !item.sku || seen.has(item.sku)) continue;
+          seen.add(item.sku);
+          const alreadyHasDetailed =
+            liveStockCache.has(item.sku) ||
+            typeof item.stockQty === "number" ||
+            Boolean(item.backorderDate);
+          if (!alreadyHasDetailed) {
+            missing.push(item.sku);
+          }
+        }
+        if (missing.length === 0) return;
+
+        const batchSize = 8;
+        const batches = [];
+        for (let i = 0; i < missing.length; i += batchSize) {
+          batches.push(missing.slice(i, i + batchSize));
+        }
+
+        const runWorker = async () => {
+          while (batches.length > 0) {
+            if (gen !== stockHydrateGen) return;
+            const batch = batches.shift();
+            if (!batch || batch.length === 0) return;
+            try {
+              const res = await fetch(
+                "/api/stock?skus=" + encodeURIComponent(batch.join(",")),
+              );
+              if (!res.ok || gen !== stockHydrateGen) continue;
+              const data = await res.json();
+              const stocks = (data && data.stocks) || {};
+              for (const sku of batch) {
+                const info = stocks[sku] || {
+                  sku,
+                  stockQty: null,
+                  stockStatus: null,
+                  backorderDate: null,
+                  discontinued: false,
+                };
+                liveStockCache.set(sku, info);
+                document
+                  .querySelectorAll('[data-stock-cell="' + CSS.escape(sku) + '"]')
+                  .forEach((cell) => {
+                    const fakeItem = {
+                      sku,
+                      onSale: cell.getAttribute("data-on-sale") === "1",
+                      availability: cell.getAttribute("data-avail") || "",
+                    };
+                    cell.innerHTML = renderStatusBadges(fakeItem, info);
+                  });
+              }
+            } catch {
+              // Keep graceful fallback badges on transient error
+            }
+          }
+        };
+
+        await Promise.all([runWorker(), runWorker()]);
       }
 
       function getFilteredJobs() {
@@ -2128,13 +2291,13 @@ export function renderDashboardHtml(
               esc(trail) +
               "</td>" +
               renderPricingCells(item) +
-              "<td>" +
-              availPill(item.availability) +
-              "</td>" +
+              renderStatusCell(item) +
               "</tr>"
             );
           })
           .join("");
+
+        hydrateVisibleStock(items);
       }
 
       function selectJob(jobId) {
@@ -2370,7 +2533,10 @@ export function renderDashboardHtml(
           if (tbodyEl) tbodyEl.innerHTML = renderProductRows(next, false);
           if (countEl) countEl.textContent = "Showing " + next.length + " of " + products.length;
           if (clearEl) clearEl.classList.toggle("hidden", !(jobSearch || jobCategory));
+          hydrateVisibleStock(next);
         };
+
+        hydrateVisibleStock(filteredProducts);
 
         if (searchEl) {
           searchEl.addEventListener("input", (e) => {
@@ -2444,9 +2610,7 @@ export function renderDashboardHtml(
               esc(trail) +
               "</td>" +
               renderPricingCells(p) +
-              "<td>" +
-              availPill(p.availability) +
-              "</td>" +
+              renderStatusCell(p) +
               jobCell +
               "</tr>"
             );
@@ -2477,6 +2641,7 @@ export function renderDashboardHtml(
         allMatchCount.textContent = "Showing " + filtered.length + " of " + allFinds.length;
         allClearBtn.classList.toggle("hidden", !(allSearch || allCategory));
         allFindsBody.innerHTML = renderProductRows(filtered, true);
+        hydrateVisibleStock(filtered);
 
         allFindsBody.querySelectorAll("[data-jump-job]").forEach((btn) => {
           btn.addEventListener("click", () => {

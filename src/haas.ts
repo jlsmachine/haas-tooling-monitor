@@ -1,4 +1,4 @@
-import type { ProductInfo } from "./types.ts";
+import type { ProductInfo, StockInfo, StockStatus } from "./types.ts";
 
 export interface SitemapEntry {
 	sku: string;
@@ -537,6 +537,19 @@ export function parseProductHtml(
 			(entry.source === "service-part" ? "Service Parts" : "Haas Tooling");
 	}
 
+	const stock = extractStockFromHtml(html, entry.sku);
+
+	if (!availability && stock.stockStatus) {
+		availability =
+			stock.stockStatus === "INSTOCK" || stock.stockStatus === "LOWSTOCK"
+				? "In Stock"
+				: stock.stockStatus === "BACKORDER"
+					? "Back Order"
+					: stock.stockStatus === "DISCONTINUED"
+						? "Discontinued"
+						: "Out of Stock";
+	}
+
 	return {
 		sku: entry.sku,
 		url: entry.url,
@@ -546,11 +559,139 @@ export function parseProductHtml(
 		price,
 		currency,
 		availability,
+		stockQty: stock.stockQty,
+		stockStatus: stock.stockStatus,
+		isStockRounded: stock.isStockRounded,
+		backorderDate: stock.backorderDate,
 		description,
 		image,
 		source: entry.source,
 		discoveredAt,
 	};
+}
+
+/**
+ * Extracts live inventory quantity, stock status, and confirmed backorder availability date
+ * from a Haas Tooling product page's embedded SSR state (`stocks` + `eligibleQuantity`).
+ */
+export function extractStockFromHtml(html: string, sku: string): StockInfo {
+	let stockQty: number | null = null;
+	let stockStatus: StockStatus | null = null;
+	let isStockRounded = false;
+	let discontinued = false;
+	let backorderDate: string | null = null;
+
+	const stocksMatch = /"stocks"\s*:\s*\[\s*\{([^\]]*?)\}\s*\]/.exec(html);
+	if (stocksMatch?.[1]) {
+		try {
+			const parsed = JSON.parse(`{${stocksMatch[1]}}`) as {
+				discontinued?: unknown;
+				isValueRounded?: unknown;
+				stockLevel?: unknown;
+				stockLevelStatus?: unknown;
+			};
+			if (parsed.discontinued === true) discontinued = true;
+			if (parsed.isValueRounded === true) isStockRounded = true;
+			if (typeof parsed.stockLevel === "number" && !Number.isNaN(parsed.stockLevel)) {
+				stockQty = parsed.stockLevel;
+			}
+			if (typeof parsed.stockLevelStatus === "string") {
+				const up = parsed.stockLevelStatus.trim().toUpperCase();
+				if (
+					up === "INSTOCK" ||
+					up === "LOWSTOCK" ||
+					up === "BACKORDER" ||
+					up === "OUTOFSTOCK" ||
+					up === "DISCONTINUED"
+				) {
+					stockStatus = up;
+				}
+			}
+		} catch {
+			// Ignore malformed stock block
+		}
+	}
+
+	if (discontinued) {
+		stockStatus = "DISCONTINUED";
+	}
+
+	const availMatch = /"data"\s*:\s*\[(\{"eligibleQuantity"[^\]]+?)\]/.exec(html);
+	if (availMatch?.[1]) {
+		try {
+			const rows = JSON.parse(`[${availMatch[1]}]`) as Array<{
+				eligibleQuantity?: unknown;
+				inStock?: unknown;
+				backorder?: unknown;
+				availabilityDate?: unknown;
+			}>;
+			const boRow = rows.find((r) => r.backorder === true);
+			if (boRow) {
+				if (!stockStatus) stockStatus = "BACKORDER";
+				const eligible = typeof boRow.eligibleQuantity === "number" ? boRow.eligibleQuantity : 1;
+				if (
+					eligible > 0 &&
+					typeof boRow.availabilityDate === "number" &&
+					Number.isFinite(boRow.availabilityDate) &&
+					boRow.availabilityDate > 0
+				) {
+					backorderDate = new Date(boRow.availabilityDate).toISOString().slice(0, 10);
+				}
+			} else if (!stockStatus && rows.some((r) => r.inStock === true)) {
+				stockStatus = "INSTOCK";
+			}
+		} catch {
+			// Ignore malformed availability block
+		}
+	}
+
+	return {
+		sku,
+		stockQty,
+		stockStatus,
+		isStockRounded,
+		backorderDate,
+		discontinued,
+	};
+}
+
+/**
+ * Fetches live stock quantity and backorder availability date for a single tracked SKU.
+ */
+export async function fetchLiveStockForSku(
+	sku: string,
+	fetcher: typeof fetch = fetch,
+): Promise<StockInfo> {
+	const url = `https://www.haastooling.com/p/${encodeURIComponent(sku)}`;
+	try {
+		const response = await fetcher(url, {
+			headers: {
+				"User-Agent": USER_AGENT,
+				Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+			},
+		});
+		if (!response.ok) {
+			return {
+				sku,
+				stockQty: null,
+				stockStatus: null,
+				isStockRounded: false,
+				backorderDate: null,
+				discontinued: false,
+			};
+		}
+		const html = await readBoundedText(response, MAX_PRODUCT_HTML_BYTES);
+		return extractStockFromHtml(html, sku);
+	} catch {
+		return {
+			sku,
+			stockQty: null,
+			stockStatus: null,
+			isStockRounded: false,
+			backorderDate: null,
+			discontinued: false,
+		};
+	}
 }
 
 function extractOfferInfo(offer: Record<string, unknown>): {

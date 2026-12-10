@@ -1,3 +1,14 @@
+export type StockStatus = "INSTOCK" | "LOWSTOCK" | "BACKORDER" | "OUTOFSTOCK" | "DISCONTINUED";
+
+export interface StockInfo {
+	sku: string;
+	stockQty: number | null;
+	stockStatus: StockStatus | null;
+	isStockRounded?: boolean;
+	backorderDate: string | null;
+	discontinued: boolean;
+}
+
 export interface ProductInfo {
 	sku: string;
 	url: string;
@@ -7,6 +18,10 @@ export interface ProductInfo {
 	price: string | null;
 	currency: string | null;
 	availability: string | null;
+	stockQty?: number | null;
+	stockStatus?: StockStatus | null;
+	isStockRounded?: boolean;
+	backorderDate?: string | null;
 	description: string | null;
 	image: string | null;
 	source: "product" | "service-part";
@@ -109,8 +124,13 @@ export interface CatalogSkuItem {
 	saleSavingsPct: number | null;
 	winnersCirclePrice: string | null;
 	winnersCircleSavingsPct: number | null;
+	onSale: boolean;
 	currency: string | null;
 	availability: string | null;
+	stockQty: number | null;
+	stockStatus: StockStatus | null;
+	isStockRounded?: boolean;
+	backorderDate: string | null;
 	product: ProductInfo | null;
 }
 

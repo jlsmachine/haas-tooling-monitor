@@ -3,6 +3,7 @@ import {
 	getLastRun,
 	getRecentFinds,
 	lookupTrackedSku,
+	lookupTrackedStockBatch,
 	parseWinnersCircleDiscountPct,
 	queryTrackedSkus,
 	runMonitorCheck,
@@ -49,7 +50,7 @@ async function verifyBearerToken(authHeader: string | null, expectedToken: strin
 }
 
 export default {
-	async fetch(request: Request, env: Env): Promise<Response> {
+	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		try {
 			const url = new URL(request.url);
 
@@ -376,6 +377,19 @@ export default {
 					categories: normalized.categories.length,
 					items: normalized.items.length,
 				});
+			}
+
+			if (request.method === "GET" && url.pathname === "/api/stock") {
+				const skusParam = url.searchParams.get("skus") ?? "";
+				const skus = skusParam
+					.split(",")
+					.map((s) => s.trim())
+					.filter(Boolean);
+				const stocks = await lookupTrackedStockBatch(env, skus, ctx);
+				return Response.json(
+					{ stocks },
+					{ headers: { "Cache-Control": "public, max-age=300" } },
+				);
 			}
 
 			if (request.method === "GET" && url.pathname.startsWith("/api/sku/")) {

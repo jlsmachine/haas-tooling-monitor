@@ -1,6 +1,7 @@
 import { env, SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 import {
+	extractStockFromHtml,
 	fetchSearchProductsPricePage,
 	fetchSitemapEntries,
 	parseProductHtml,
@@ -14,6 +15,7 @@ import {
 	KV_RECENT_FINDS,
 	KV_SEEN_SKUS,
 	lookupTrackedSku,
+	lookupTrackedStockBatch,
 	runMonitorCheck,
 	saveCatalogIndex,
 } from "../src/monitor.ts";
@@ -135,6 +137,35 @@ describe("Haas sitemap and product HTML parsing", () => {
 		expect(info.price).toBe("1495.00");
 		expect(info.currency).toBe("USD");
 		expect(info.availability).toBe("In Stock");
+	});
+
+	it("extracts stock quantity and confirmed backorder availability date from product HTML", () => {
+		const inStockHtml = `<html><script>{"stocks":[{"discontinued":false,"isValueRounded":false,"stockLevel":78,"stockLevelStatus":"INSTOCK"}],"data":[{"eligibleQuantity":1,"inStock":true,"backorder":false,"availabilityDate":1796860800000}]}</script></html>`;
+		const inStock = extractStockFromHtml(inStockHtml, "04-0205");
+		expect(inStock).toEqual({
+			sku: "04-0205",
+			stockQty: 78,
+			stockStatus: "INSTOCK",
+			isStockRounded: false,
+			backorderDate: null,
+			discontinued: false,
+		});
+
+		const backorderHtml = `<html><script>{"stocks":[{"discontinued":false,"isValueRounded":false,"stockLevel":0,"stockLevelStatus":"BACKORDER"}],"data":[{"eligibleQuantity":0,"inStock":true,"backorder":false,"availabilityDate":1796860800000},{"eligibleQuantity":1,"inStock":false,"backorder":true,"availabilityDate":1799366400000}]}</script></html>`;
+		const backorder = extractStockFromHtml(backorderHtml, "05-0909");
+		expect(backorder).toEqual({
+			sku: "05-0909",
+			stockQty: 0,
+			stockStatus: "BACKORDER",
+			isStockRounded: false,
+			backorderDate: "2027-01-08",
+			discontinued: false,
+		});
+
+		const unconfirmedBoHtml = `<html><script>{"stocks":[{"discontinued":false,"isValueRounded":false,"stockLevel":0,"stockLevelStatus":"BACKORDER"}],"data":[{"eligibleQuantity":0,"inStock":false,"backorder":true,"availabilityDate":1799366400000}]}</script></html>`;
+		const unconfirmed = extractStockFromHtml(unconfirmedBoHtml, "05-0910");
+		expect(unconfirmed.stockStatus).toBe("BACKORDER");
+		expect(unconfirmed.backorderDate).toBeNull();
 	});
 });
 
@@ -437,6 +468,21 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 		const mockFetch: typeof fetch = async () => new Response(SAMPLE_PRODUCT_HTML, { status: 200 });
 		const liveProduct = await lookupTrackedSku(env, "09-1268", mockFetch);
 		expect(liveProduct?.name).toBe("EDM-2000H, Portable EDM Tap Remover");
+
+		// Batch live stock lookup filters to tracked SKUs and extracts stock/backorder date
+		const batchStock = await lookupTrackedStockBatch(
+			env,
+			["03-0001", "UNTRACKED-999"],
+			undefined,
+			async () =>
+				new Response(
+					`{"stocks":[{"discontinued":false,"isValueRounded":false,"stockLevel":42,"stockLevelStatus":"INSTOCK"}]}`,
+					{ status: 200 },
+				),
+		);
+		expect(Object.keys(batchStock)).toEqual(["03-0001"]);
+		expect(batchStock["03-0001"]?.stockQty).toBe(42);
+		expect(batchStock["03-0001"]?.stockStatus).toBe("INSTOCK");
 
 		// Untracked or invalid SKUs return 404
 		const unknownRes = await SELF.fetch("https://example.com/api/sku/NOT-TRACKED-999");

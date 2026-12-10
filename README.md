@@ -17,7 +17,7 @@ A lightweight Cloudflare Worker that monitors [haastooling.com](https://www.haas
   - `GET /api/jobs` & `GET /api/jobs/:id` — JSON API for tracked notable jobs and per-job product lists
   - `GET /api/price-changes` & `GET /api/watchlist` (`PUT /api/watchlist` with `ADMIN_TOKEN`) — Tracked price changes and optional alert watchlist
   - `POST /api/price-check` — Admin endpoint to run a price sweep step, seed baseline (`?seed=true`), or send a sample price alert (`?testNotify=true`)
-  - `GET /api/skus` & `GET /api/sku/:sku` — Paginated, category-filterable catalog browser and live product details API
+  - `GET /api/skus`, `GET /api/sku/:sku`, & `GET /api/stock?skus=...` — Paginated, category-filterable catalog browser, product lookup, and edge-cached live stock quantity + backorder date batch API
   - `POST /api/catalog/sync` — Admin endpoint used by `scripts/populate-catalog.mjs` to refresh the full catalog index in KV
   - `GET /api/latest` — JSON endpoint (supports `?since=<ISO_TIMESTAMP>` for local/desktop pollers; includes both new products and price changes)
   - `GET /feed.xml` — Atom 1.0 feed of newly discovered products
