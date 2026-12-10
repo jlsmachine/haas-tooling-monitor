@@ -453,17 +453,10 @@ export async function getTrackedSkus(env: Env): Promise<string[]> {
 }
 
 export async function getCatalogIndex(env: Env): Promise<CatalogIndex | null> {
-	const raw = await env.CATALOG_KV.get(KV_CATALOG_INDEX);
-	if (!raw) return null;
 	try {
-		const parsed = JSON.parse(raw) as unknown;
-		if (
-			typeof parsed === "object" &&
-			parsed !== null &&
-			Array.isArray((parsed as CatalogIndex).categories) &&
-			Array.isArray((parsed as CatalogIndex).items)
-		) {
-			return parsed as CatalogIndex;
+		const parsed = await env.CATALOG_KV.get<CatalogIndex>(KV_CATALOG_INDEX, "json");
+		if (parsed && Array.isArray(parsed.categories) && Array.isArray(parsed.items)) {
+			return parsed;
 		}
 		return null;
 	} catch {
@@ -612,14 +605,17 @@ export function parseWinnersCircleDiscountPct(raw: string | undefined): number {
 	return Number.isNaN(parsed) ? 10 : parsed;
 }
 
+function fastCompareAscii(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export async function queryTrackedSkus(
 	env: Env,
 	options: QuerySkusOptions = {},
 ): Promise<CatalogSkusPage> {
-	const [allSkus, recentFinds, catalogIndex, priceSnapshot] = await Promise.all([
-		getTrackedSkus(env),
-		getRecentFinds(env),
+	const [catalogIndex, recentFinds, priceSnapshot] = await Promise.all([
 		getCatalogIndex(env),
+		getRecentFinds(env),
 		getPriceSnapshot(env),
 	]);
 	const wcDiscountPct = parseWinnersCircleDiscountPct(env.WINNERS_CIRCLE_DISCOUNT_PCT);
@@ -631,102 +627,113 @@ export async function queryTrackedSkus(
 		}
 	}
 
-	const indexBySku = new Map<string, CompactCatalogRecord>();
-	const indexCategories = catalogIndex?.categories ?? [];
-	if (catalogIndex) {
-		for (const rec of catalogIndex.items) {
-			indexBySku.set(rec.s, rec);
-		}
+	// Build lightweight row list without hydrating all 11,000 full pricing objects upfront
+	interface LiteRow {
+		sku: string;
+		prefix: string;
+		name: string;
+		ci: number;
+		topCategory: string;
+		category: string;
+		fallbackPrice: string | null;
+		currency: string | null;
+		availability: string | null;
+		isNew: boolean;
+		recent: ProductInfo | null;
 	}
 
+	const indexCategories = catalogIndex?.categories ?? [];
+	const rows: LiteRow[] = [];
 	const topCategoryCounts = new Map<string, number>();
 	const prefixCounts = new Map<string, number>();
 	let populatedCount = 0;
 
-	const hydrated: CatalogSkuItem[] = allSkus.map((sku) => {
-		const prefix = getSkuPrefix(sku);
-		prefixCounts.set(prefix, (prefixCounts.get(prefix) ?? 0) + 1);
+	if (catalogIndex && catalogIndex.items.length > 0) {
+		const seenInIndex = new Set<string>();
+		for (let i = 0; i < catalogIndex.items.length; i++) {
+			const rec = catalogIndex.items[i];
+			const sku = rec.s;
+			seenInIndex.add(sku);
+			const prefix = getSkuPrefix(sku);
+			prefixCounts.set(prefix, (prefixCounts.get(prefix) ?? 0) + 1);
 
-		const recent = recentBySku.get(sku) ?? null;
-		const indexed = indexBySku.get(sku) ?? null;
-		const snapshotEntry = priceSnapshot?.[sku] ?? null;
-		const catDef =
-			indexed && indexed.ci >= 0 && indexed.ci < indexCategories.length
-				? indexCategories[indexed.ci]
-				: null;
+			const recent = recentBySku.get(sku) ?? null;
+			const catDef =
+				rec.ci >= 0 && rec.ci < indexCategories.length ? indexCategories[rec.ci] : null;
+			const category = (recent?.category || catDef?.name || "Haas Tooling");
+			const topCategory =
+				(recent && recent.breadcrumbs.length > 0 ? recent.breadcrumbs[0] : null) ??
+				catDef?.topCategory ??
+				category;
 
-		let name = `Haas Tooling ${sku}`;
-		let category = "Uncategorized";
-		let topCategory = "Uncategorized";
-		let breadcrumbs: string[] = [];
-		let fallbackPrice: string | null = null;
-		let currency: string | null = null;
-		let availability: string | null = null;
-
-		if (recent) {
+			topCategoryCounts.set(topCategory, (topCategoryCounts.get(topCategory) ?? 0) + 1);
 			populatedCount += 1;
-			name = recent.name;
-			breadcrumbs =
-				recent.breadcrumbs.length > 0
-					? recent.breadcrumbs
-					: catDef?.trail ?? (recent.category ? [recent.category] : []);
-			category = recent.category || catDef?.name || "Haas Tooling";
-			topCategory = breadcrumbs[0] || catDef?.topCategory || category;
-			fallbackPrice = recent.price ?? indexed?.p ?? null;
-			currency = recent.currency ?? indexed?.u ?? null;
-			availability = recent.availability ?? indexed?.a ?? null;
-		} else if (indexed) {
-			populatedCount += 1;
-			name = indexed.n;
-			breadcrumbs = catDef ? catDef.trail : [];
-			category = catDef ? catDef.name : "Haas Tooling";
-			topCategory = catDef ? catDef.topCategory : category;
-			fallbackPrice = indexed.p;
-			currency = indexed.u;
-			availability = indexed.a;
+
+			rows.push({
+				sku,
+				prefix,
+				name: recent?.name ?? rec.n,
+				ci: rec.ci,
+				topCategory,
+				category,
+				fallbackPrice: recent?.price ?? rec.p,
+				currency: recent?.currency ?? rec.u,
+				availability: recent?.availability ?? rec.a,
+				isNew: recent !== null,
+				recent,
+			});
 		}
 
-		const pricing = computePricingBreakdown(
-			sku,
-			topCategory,
-			fallbackPrice,
-			snapshotEntry,
-			wcDiscountPct,
-			recent?.source,
-		);
-		const activePrice = pricing.salePrice ?? pricing.originalPrice;
-		const onSale =
-			pricing.salePrice !== null ||
-			(snapshotEntry !== null && snapshotEntry[2] === 1) ||
-			(availability !== null && availability.toLowerCase().includes("sale"));
-
-		topCategoryCounts.set(topCategory, (topCategoryCounts.get(topCategory) ?? 0) + 1);
-
-		return {
-			sku,
-			prefix,
-			url: recent?.url ?? buildProductUrl(sku),
-			isNew: recent !== null,
-			name,
-			category,
-			topCategory,
-			breadcrumbs,
-			price: activePrice,
-			originalPrice: pricing.originalPrice,
-			salePrice: pricing.salePrice,
-			saleSavingsPct: pricing.saleSavingsPct,
-			winnersCirclePrice: pricing.winnersCirclePrice,
-			winnersCircleSavingsPct: pricing.winnersCircleSavingsPct,
-			onSale,
-			currency,
-			availability,
-			stockQty: recent?.stockQty ?? null,
-			stockStatus: recent?.stockStatus ?? null,
-			isStockRounded: recent?.isStockRounded,
-			backorderDate: recent?.backorderDate ?? null,
-			product: recent,
-		};
-	});
+		// Include any newly discovered items not yet merged into catalog_index_v1
+		for (const recent of recentFinds) {
+			if (seenInIndex.has(recent.sku)) continue;
+			seenInIndex.add(recent.sku);
+			const prefix = getSkuPrefix(recent.sku);
+			prefixCounts.set(prefix, (prefixCounts.get(prefix) ?? 0) + 1);
+			const category = recent.category || "Haas Tooling";
+			const topCategory = recent.breadcrumbs[0] || category;
+			topCategoryCounts.set(topCategory, (topCategoryCounts.get(topCategory) ?? 0) + 1);
+			populatedCount += 1;
+			rows.push({
+				sku: recent.sku,
+				prefix,
+				name: recent.name,
+				ci: -1,
+				topCategory,
+				category,
+				fallbackPrice: recent.price,
+				currency: recent.currency,
+				availability: recent.availability,
+				isNew: true,
+				recent,
+			});
+		}
+	} else {
+		// Fallback when catalog_index_v1 has not been populated yet
+		const allSkus = await getTrackedSkus(env);
+		for (const sku of allSkus) {
+			const prefix = getSkuPrefix(sku);
+			prefixCounts.set(prefix, (prefixCounts.get(prefix) ?? 0) + 1);
+			const recent = recentBySku.get(sku) ?? null;
+			const category = recent?.category || "Uncategorized";
+			const topCategory = (recent && recent.breadcrumbs[0]) || category;
+			topCategoryCounts.set(topCategory, (topCategoryCounts.get(topCategory) ?? 0) + 1);
+			if (recent) populatedCount += 1;
+			rows.push({
+				sku,
+				prefix,
+				name: recent?.name ?? `Haas Tooling ${sku}`,
+				ci: -1,
+				topCategory,
+				category,
+				fallbackPrice: recent?.price ?? null,
+				currency: recent?.currency ?? null,
+				availability: recent?.availability ?? null,
+				isNew: recent !== null,
+				recent,
+			});
+		}
+	}
 
 	const topCategoryFilter = (options.topCategory ?? "").trim();
 	const topCategoryLower = topCategoryFilter.toLowerCase();
@@ -747,97 +754,174 @@ export async function queryTrackedSkus(
 	]);
 	const sort: CatalogSort = options.sort && validSorts.has(options.sort) ? options.sort : "asc";
 
-	// Build subcategory list scoped to selected topCategory (if any)
+	// Build subcategory list scoped to selected topCategory & filter rows in a single pass
 	const subCategoryCounts = new Map<string, CategoryCount>();
-	for (const item of hydrated) {
-		if (topCategoryLower && item.topCategory.toLowerCase() !== topCategoryLower) {
+	const filtered: LiteRow[] = [];
+
+	for (let i = 0; i < rows.length; i++) {
+		const row = rows[i];
+		const matchesTop = !topCategoryLower || row.topCategory.toLowerCase() === topCategoryLower;
+		if (matchesTop) {
+			const key = `${row.topCategory}::${row.category}`;
+			const existing = subCategoryCounts.get(key);
+			if (existing) {
+				existing.count += 1;
+			} else {
+				subCategoryCounts.set(key, {
+					name: row.category,
+					topCategory: row.topCategory,
+					count: 1,
+				});
+			}
+		} else {
 			continue;
 		}
-		const key = `${item.topCategory}::${item.category}`;
-		const existing = subCategoryCounts.get(key);
-		if (existing) {
-			existing.count += 1;
-		} else {
-			subCategoryCounts.set(key, {
-				name: item.category,
-				topCategory: item.topCategory,
-				count: 1,
-			});
+
+		if (categoryLower && row.category.toLowerCase() !== categoryLower) continue;
+		if (prefixLower && row.prefix.toLowerCase() !== prefixLower) continue;
+		if (queryLower) {
+			const catTrail =
+				row.ci >= 0 && row.ci < indexCategories.length
+					? indexCategories[row.ci].trail.join(" ")
+					: "";
+			if (
+				!row.sku.toLowerCase().includes(queryLower) &&
+				!row.name.toLowerCase().includes(queryLower) &&
+				!row.category.toLowerCase().includes(queryLower) &&
+				!row.topCategory.toLowerCase().includes(queryLower) &&
+				!(catTrail && catTrail.toLowerCase().includes(queryLower))
+			) {
+				continue;
+			}
 		}
+		filtered.push(row);
 	}
 
 	const topCategories: TopCategoryCount[] = Array.from(topCategoryCounts.entries())
 		.map(([name, count]) => ({ name, count }))
-		.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+		.sort((a, b) => b.count - a.count || fastCompareAscii(a.name, b.name));
 
 	const categories: CategoryCount[] = Array.from(subCategoryCounts.values()).sort((a, b) =>
-		a.name.localeCompare(b.name),
+		fastCompareAscii(a.name, b.name),
 	);
 
 	const prefixes: SkuPrefixCount[] = Array.from(prefixCounts.entries())
 		.map(([prefix, count]) => ({ prefix, count }))
-		.sort((a, b) => a.prefix.localeCompare(b.prefix, "en", { numeric: true }));
+		.sort((a, b) => fastCompareAscii(a.prefix, b.prefix));
 
-	const filtered = hydrated.filter((item) => {
-		if (topCategoryLower && item.topCategory.toLowerCase() !== topCategoryLower) {
-			return false;
+	// Fast sorting without ICU localeCompare
+	const getActivePriceNum = (row: LiteRow): number => {
+		const snap = priceSnapshot?.[row.sku];
+		if (snap) {
+			const [eff, reg, onSale] = snap;
+			if (onSale === 1 && eff > 0 && eff < reg) return eff;
+			if (reg > 0) return reg;
+			if (eff > 0) return eff;
 		}
-		if (categoryLower && item.category.toLowerCase() !== categoryLower) {
-			return false;
+		if (row.fallbackPrice) {
+			const n = Number.parseFloat(row.fallbackPrice);
+			if (!Number.isNaN(n)) return n;
 		}
-		if (prefixLower && item.prefix.toLowerCase() !== prefixLower) {
-			return false;
-		}
-		if (!queryLower) return true;
-		const hay = [
-			item.sku,
-			item.name,
-			item.category,
-			item.topCategory,
-			...item.breadcrumbs,
-			item.availability ?? "",
-		]
-			.join(" ")
-			.toLowerCase();
-		return hay.includes(queryLower);
-	});
-
-	const parsePriceNum = (p: string | null): number => {
-		if (!p) return Number.NaN;
-		return Number.parseFloat(p);
+		return Number.NaN;
 	};
 
-	filtered.sort((a, b) => {
-		if (sort === "new_first") {
+	const getSaleSavingsPct = (row: LiteRow): number => {
+		const snap = priceSnapshot?.[row.sku];
+		if (!snap) return -1;
+		const [eff, reg, onSale] = snap;
+		if (onSale === 1 && reg > 0 && eff > 0 && eff < reg) {
+			return ((reg - eff) / reg) * 100;
+		}
+		return -1;
+	};
+
+	if (sort === "asc") {
+		filtered.sort((a, b) => fastCompareAscii(a.sku, b.sku));
+	} else if (sort === "desc") {
+		filtered.sort((a, b) => fastCompareAscii(b.sku, a.sku));
+	} else if (sort === "new_first") {
+		filtered.sort((a, b) => {
 			if (a.isNew !== b.isNew) return a.isNew ? -1 : 1;
-		} else if (sort === "savings_desc") {
-			const sa = a.saleSavingsPct ?? -1;
-			const sb = b.saleSavingsPct ?? -1;
+			return fastCompareAscii(a.sku, b.sku);
+		});
+	} else if (sort === "savings_desc") {
+		filtered.sort((a, b) => {
+			const sa = getSaleSavingsPct(a);
+			const sb = getSaleSavingsPct(b);
 			if (sa !== sb) return sb - sa;
-			const wa = a.winnersCircleSavingsPct ?? -1;
-			const wb = b.winnersCircleSavingsPct ?? -1;
-			if (wa !== wb) return wb - wa;
-		} else if (sort === "price_asc" || sort === "price_desc") {
-			const pa = parsePriceNum(a.price);
-			const pb = parsePriceNum(b.price);
+			return fastCompareAscii(a.sku, b.sku);
+		});
+	} else if (sort === "price_asc" || sort === "price_desc") {
+		filtered.sort((a, b) => {
+			const pa = getActivePriceNum(a);
+			const pb = getActivePriceNum(b);
 			const aMissing = Number.isNaN(pa);
 			const bMissing = Number.isNaN(pb);
 			if (aMissing !== bMissing) return aMissing ? 1 : -1;
 			if (!aMissing && !bMissing && pa !== pb) {
 				return sort === "price_asc" ? pa - pb : pb - pa;
 			}
-		}
-		const cmp = a.sku.localeCompare(b.sku, "en", { numeric: true });
-		return sort === "desc" ? -cmp : cmp;
-	});
+			return fastCompareAscii(a.sku, b.sku);
+		});
+	}
 
-	const limit = Math.min(250, Math.max(10, Number.isFinite(options.limit) ? Number(options.limit) : 100));
+	const limit = Math.min(250, Math.max(10, Number.isFinite(options.limit) ? Number(options.limit) : 50));
 	const totalPages = Math.max(1, Math.ceil(filtered.length / limit));
 	const page = Math.min(totalPages, Math.max(1, Number.isFinite(options.page) ? Number(options.page) : 1));
 	const start = (page - 1) * limit;
 
+	// Hydrate full CatalogSkuItem + pricing breakdown ONLY for the current page (e.g. 50 rows)
+	const pageItems: CatalogSkuItem[] = filtered.slice(start, start + limit).map((row) => {
+		const snapshotEntry = priceSnapshot?.[row.sku] ?? null;
+		const catDef =
+			row.ci >= 0 && row.ci < indexCategories.length ? indexCategories[row.ci] : null;
+		const breadcrumbs =
+			row.recent && row.recent.breadcrumbs.length > 0
+				? row.recent.breadcrumbs
+				: catDef?.trail ?? (row.category ? [row.category] : []);
+
+		const pricing = computePricingBreakdown(
+			row.sku,
+			row.topCategory,
+			row.fallbackPrice,
+			snapshotEntry,
+			wcDiscountPct,
+			row.recent?.source,
+		);
+		const activePrice = pricing.salePrice ?? pricing.originalPrice;
+		const onSale =
+			pricing.salePrice !== null ||
+			(snapshotEntry !== null && snapshotEntry[2] === 1) ||
+			(row.availability !== null && row.availability.toLowerCase().includes("sale"));
+
+		return {
+			sku: row.sku,
+			prefix: row.prefix,
+			url: row.recent?.url ?? buildProductUrl(row.sku),
+			isNew: row.isNew,
+			name: row.name,
+			category: row.category,
+			topCategory: row.topCategory,
+			breadcrumbs,
+			price: activePrice,
+			originalPrice: pricing.originalPrice,
+			salePrice: pricing.salePrice,
+			saleSavingsPct: pricing.saleSavingsPct,
+			winnersCirclePrice: pricing.winnersCirclePrice,
+			winnersCircleSavingsPct: pricing.winnersCircleSavingsPct,
+			onSale,
+			currency: row.currency,
+			availability: row.availability,
+			stockQty: row.recent?.stockQty ?? null,
+			stockStatus: row.recent?.stockStatus ?? null,
+			isStockRounded: row.recent?.isStockRounded,
+			backorderDate: row.recent?.backorderDate ?? null,
+			product: row.recent,
+		};
+	});
+
 	return {
-		total: allSkus.length,
+		total: rows.length,
 		populatedCount,
 		catalogUpdatedAt: catalogIndex?.updatedAt ?? null,
 		filteredTotal: filtered.length,
@@ -852,7 +936,7 @@ export async function queryTrackedSkus(
 		topCategories,
 		categories,
 		prefixes,
-		items: filtered.slice(start, start + limit),
+		items: pageItems,
 	};
 }
 
@@ -920,8 +1004,8 @@ export async function lookupTrackedStockBatch(
 
 	const rawSeen = await env.CATALOG_KV.get(KV_SEEN_SKUS);
 	if (!rawSeen) return {};
-	const seenSet = parseSkus(rawSeen);
-	const allowed = cleaned.filter((sku) => seenSet.has(sku));
+	const paddedSeen = `\n${rawSeen}\n`;
+	const allowed = cleaned.filter((sku) => paddedSeen.includes(`\n${sku}\n`));
 	if (allowed.length === 0) return {};
 
 	const cache = typeof caches !== "undefined" ? caches.default : null;

@@ -32,13 +32,12 @@ export interface PriceSweepOptions {
 export async function getPriceSnapshot(
 	env: Env,
 ): Promise<Record<string, PriceSnapshotEntry> | null> {
-	const raw = await env.CATALOG_KV.get(KV_PRICE_SNAPSHOT);
-	if (!raw) return null;
 	try {
-		const parsed = JSON.parse(raw) as unknown;
-		return typeof parsed === "object" && parsed !== null
-			? (parsed as Record<string, PriceSnapshotEntry>)
-			: null;
+		const parsed = await env.CATALOG_KV.get<Record<string, PriceSnapshotEntry>>(
+			KV_PRICE_SNAPSHOT,
+			"json",
+		);
+		return typeof parsed === "object" && parsed !== null ? parsed : null;
 	} catch {
 		return null;
 	}
