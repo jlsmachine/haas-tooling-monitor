@@ -541,7 +541,9 @@ export function parseProductHtml(
 
 	if (!availability && stock.stockStatus) {
 		availability =
-			stock.stockStatus === "INSTOCK" || stock.stockStatus === "LOWSTOCK"
+			stock.stockStatus === "INSTOCK" ||
+			stock.stockStatus === "LOWSTOCK" ||
+			stock.stockStatus === "VERYLOWSTOCK"
 				? "In Stock"
 				: stock.stockStatus === "BACKORDER"
 					? "Back Order"
@@ -600,6 +602,7 @@ export function extractStockFromHtml(html: string, sku: string): StockInfo {
 				if (
 					up === "INSTOCK" ||
 					up === "LOWSTOCK" ||
+					up === "VERYLOWSTOCK" ||
 					up === "BACKORDER" ||
 					up === "OUTOFSTOCK" ||
 					up === "DISCONTINUED"
@@ -655,42 +658,149 @@ export function extractStockFromHtml(html: string, sku: string): StockInfo {
 	};
 }
 
+const HAAS_STOCK_LEVELS_URL =
+	"https://www.haastooling.com/api/commerce/customsapcc/getStockLevels";
+const HAAS_PRODUCT_AVAILABILITY_URL =
+	"https://www.haastooling.com/api/commerce/customsapcc/getProductAvailability";
+
+export function normalizeStockStatus(raw: unknown, discontinued: boolean): StockStatus | null {
+	if (discontinued) return "DISCONTINUED";
+	if (typeof raw !== "string") return null;
+	const up = raw.trim().toUpperCase();
+	if (
+		up === "INSTOCK" ||
+		up === "LOWSTOCK" ||
+		up === "VERYLOWSTOCK" ||
+		up === "BACKORDER" ||
+		up === "OUTOFSTOCK" ||
+		up === "DISCONTINUED"
+	) {
+		return up;
+	}
+	return null;
+}
+
 /**
- * Fetches live stock quantity and backorder availability date for a single tracked SKU.
+ * Fetches live stock quantity and backorder availability date for a single tracked SKU
+ * via Haas Tooling's lightweight JSON stock & availability endpoints (~120 bytes each),
+ * with automatic fallback to HTML extraction if the JSON payload omits stock data.
  */
 export async function fetchLiveStockForSku(
 	sku: string,
 	fetcher: typeof fetch = fetch,
 ): Promise<StockInfo> {
-	const url = `https://www.haastooling.com/p/${encodeURIComponent(sku)}`;
+	const empty: StockInfo = {
+		sku,
+		stockQty: null,
+		stockStatus: null,
+		isStockRounded: false,
+		backorderDate: null,
+		discontinued: false,
+	};
+
 	try {
-		const response = await fetcher(url, {
-			headers: {
-				"User-Agent": USER_AGENT,
-				Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+		const stockBody = JSON.stringify([{ productList: { products: [sku] } }]);
+		const stockRes = await fetcher(
+			`${HAAS_STOCK_LEVELS_URL}?body=${encodeURIComponent(stockBody)}`,
+			{
+				headers: {
+					"User-Agent": USER_AGENT,
+					Accept: "application/json",
+				},
 			},
-		});
-		if (!response.ok) {
-			return {
-				sku,
-				stockQty: null,
-				stockStatus: null,
-				isStockRounded: false,
-				backorderDate: null,
-				discontinued: false,
-			};
+		);
+
+		if (stockRes.ok) {
+			const text = await stockRes.text();
+			let stockItem: {
+				discontinued?: unknown;
+				isValueRounded?: unknown;
+				stockLevel?: unknown;
+				stockLevelStatus?: unknown;
+			} | null = null;
+			try {
+				const parsed = JSON.parse(text) as {
+					data?: { stocks?: Array<Record<string, unknown>> };
+					stocks?: Array<Record<string, unknown>>;
+				};
+				const list = parsed.data?.stocks ?? parsed.stocks;
+				if (Array.isArray(list) && list.length > 0 && isRecord(list[0])) {
+					stockItem = list[0];
+				}
+			} catch {
+				// Non-JSON response (e.g. HTML mock); fall back to HTML parser below
+				return extractStockFromHtml(text, sku);
+			}
+
+			if (stockItem) {
+				const discontinued = stockItem.discontinued === true;
+				const isStockRounded = stockItem.isValueRounded === true;
+				const stockQty =
+					typeof stockItem.stockLevel === "number" && !Number.isNaN(stockItem.stockLevel)
+						? stockItem.stockLevel
+						: null;
+				const stockStatus = normalizeStockStatus(stockItem.stockLevelStatus, discontinued);
+				let backorderDate: string | null = null;
+
+				if (stockStatus === "BACKORDER") {
+					backorderDate = await fetchBackorderDateForSku(sku, fetcher);
+				}
+
+				return {
+					sku,
+					stockQty,
+					stockStatus,
+					isStockRounded,
+					backorderDate,
+					discontinued,
+				};
+			}
 		}
-		const html = await readBoundedText(response, MAX_PRODUCT_HTML_BYTES);
-		return extractStockFromHtml(html, sku);
 	} catch {
-		return {
-			sku,
-			stockQty: null,
-			stockStatus: null,
-			isStockRounded: false,
-			backorderDate: null,
-			discontinued: false,
+		// Fall through to empty
+	}
+
+	return empty;
+}
+
+export async function fetchBackorderDateForSku(
+	sku: string,
+	fetcher: typeof fetch = fetch,
+): Promise<string | null> {
+	try {
+		const body = JSON.stringify([{ productAvailabilityRequest: { productCode: sku, quantity: 1 } }]);
+		const res = await fetcher(
+			`${HAAS_PRODUCT_AVAILABILITY_URL}?body=${encodeURIComponent(body)}`,
+			{
+				headers: {
+					"User-Agent": USER_AGENT,
+					Accept: "application/json",
+				},
+			},
+		);
+		if (!res.ok) return null;
+		const parsed = (await res.json()) as {
+			data?: Array<{
+				eligibleQuantity?: unknown;
+				backorder?: unknown;
+				availabilityDate?: unknown;
+			}>;
 		};
+		const rows = Array.isArray(parsed.data) ? parsed.data : [];
+		const boRow = rows.find((r) => r.backorder === true);
+		if (!boRow) return null;
+		const eligible = typeof boRow.eligibleQuantity === "number" ? boRow.eligibleQuantity : 1;
+		if (
+			eligible > 0 &&
+			typeof boRow.availabilityDate === "number" &&
+			Number.isFinite(boRow.availabilityDate) &&
+			boRow.availabilityDate > 0
+		) {
+			return new Date(boRow.availabilityDate).toISOString().slice(0, 10);
+		}
+		return null;
+	} catch {
+		return null;
 	}
 }
 

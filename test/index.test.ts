@@ -496,6 +496,155 @@ describe("monitor check lifecycle, notable job history, and HTTP endpoints", () 
 		expect(syncRes.status).toBe(503);
 	});
 
+	it("supports multi-select status filters (in_stock, backorder, discontinued, on_sale) and statusCounts on /api/skus", async () => {
+		const catalogIndex: CatalogIndex = {
+			updatedAt: "2026-12-10T13:00:00.000Z",
+			categories: [
+				{ name: "End Mills", topCategory: "Mill Tooling", trail: ["Mill Tooling", "End Mills"] },
+			],
+			items: [
+				{
+					s: "03-1001",
+					n: "In Stock Regular",
+					ci: 0,
+					p: "50.00",
+					u: "USD",
+					a: "Available",
+					st: "INSTOCK",
+					sq: 24,
+				},
+				{
+					s: "03-1002",
+					n: "In Stock On Sale",
+					ci: 0,
+					p: "40.00",
+					u: "USD",
+					a: "Sale",
+					st: "VERYLOWSTOCK",
+					sq: 3,
+				},
+				{
+					s: "03-1003",
+					n: "Backordered Regular",
+					ci: 0,
+					p: "60.00",
+					u: "USD",
+					a: "Back Order",
+					st: "BACKORDER",
+					sq: 0,
+					bd: "2027-01-15",
+				},
+				{
+					s: "03-1004",
+					n: "Backordered On Sale",
+					ci: 0,
+					p: "55.00",
+					u: "USD",
+					a: "Back Order",
+					st: "BACKORDER",
+					sq: 0,
+					bd: "2027-02-01",
+				},
+				{
+					s: "03-1005",
+					n: "Discontinued Item",
+					ci: 0,
+					p: "25.00",
+					u: "USD",
+					a: "Discontinued",
+					st: "DISCONTINUED",
+					sq: 0,
+				},
+			],
+		};
+
+		await saveCatalogIndex(env, catalogIndex);
+		await savePriceSnapshot(env, {
+			"03-1001": [50.0, 50.0, 0],
+			"03-1002": [32.0, 40.0, 1],
+			"03-1003": [60.0, 60.0, 0],
+			"03-1004": [44.0, 55.0, 1],
+			"03-1005": [25.0, 25.0, 0],
+		});
+
+		// Unfiltered returns statusCounts across all 5 items
+		const baseData = (await (await SELF.fetch("https://example.com/api/skus")).json()) as CatalogSkusPage;
+		expect(baseData.statusCounts).toEqual({
+			in_stock: 2,
+			backorder: 2,
+			discontinued: 1,
+			on_sale: 2,
+		});
+		expect(baseData.items[1]?.stockStatus).toBe("VERYLOWSTOCK");
+		expect(baseData.items[1]?.stockQty).toBe(3);
+		expect(baseData.items[2]?.backorderDate).toBe("2027-01-15");
+
+		// Single: in_stock only
+		const inStockData = (await (
+			await SELF.fetch("https://example.com/api/skus?status=in_stock")
+		).json()) as CatalogSkusPage;
+		expect(inStockData.items.map((i) => i.sku)).toEqual(["03-1001", "03-1002"]);
+
+		// Single: backorder only
+		const boData = (await (
+			await SELF.fetch("https://example.com/api/skus?status=backorder")
+		).json()) as CatalogSkusPage;
+		expect(boData.items.map((i) => i.sku)).toEqual(["03-1003", "03-1004"]);
+
+		// Single: discontinued only
+		const discData = (await (
+			await SELF.fetch("https://example.com/api/skus?status=discontinued")
+		).json()) as CatalogSkusPage;
+		expect(discData.items.map((i) => i.sku)).toEqual(["03-1005"]);
+
+		// Single: on_sale only
+		const saleData = (await (
+			await SELF.fetch("https://example.com/api/skus?status=on_sale")
+		).json()) as CatalogSkusPage;
+		expect(saleData.items.map((i) => i.sku)).toEqual(["03-1002", "03-1004"]);
+
+		// Multi-select: in_stock + on_sale -> In Stock AND On Sale
+		const inStockSaleData = (await (
+			await SELF.fetch("https://example.com/api/skus?status=in_stock,on_sale")
+		).json()) as CatalogSkusPage;
+		expect(inStockSaleData.items.map((i) => i.sku)).toEqual(["03-1002"]);
+
+		// Multi-select: in_stock + backorder -> In Stock OR Backordered
+		const orderableData = (await (
+			await SELF.fetch("https://example.com/api/skus?status=in_stock,backorder")
+		).json()) as CatalogSkusPage;
+		expect(orderableData.items.map((i) => i.sku)).toEqual([
+			"03-1001",
+			"03-1002",
+			"03-1003",
+			"03-1004",
+		]);
+
+		// Multi-select: backorder + discontinued -> Backordered OR Discontinued
+		const boOrDiscData = (await (
+			await SELF.fetch("https://example.com/api/skus?status=backorder,discontinued")
+		).json()) as CatalogSkusPage;
+		expect(boOrDiscData.items.map((i) => i.sku)).toEqual(["03-1003", "03-1004", "03-1005"]);
+
+		// Multi-select: in_stock + backorder + on_sale -> (In Stock OR Backordered) AND On Sale
+		const multiAllSale = (await (
+			await SELF.fetch("https://example.com/api/skus?status=in_stock,backorder,on_sale")
+		).json()) as CatalogSkusPage;
+		expect(multiAllSale.items.map((i) => i.sku)).toEqual(["03-1002", "03-1004"]);
+
+		// /api/catalog/stock-sync requires ADMIN_TOKEN
+		const stockSyncUnauth = await SELF.fetch("https://example.com/api/catalog/stock-sync", {
+			method: "POST",
+			body: JSON.stringify({ stocks: {} }),
+		});
+		expect(stockSyncUnauth.status).toBe(503);
+
+		// Dashboard renders multi-select status filter bar container
+		const dashHtml = await (await SELF.fetch("https://example.com/")).text();
+		expect(dashHtml).toContain('id="catalog-status-bar"');
+		expect(dashHtml).toContain('id="all-status-bar"');
+	});
+
 	it("streams searchProducts past large facets, runs chunked price sweep, tracks all changes, and filters alerts by watchlist", async () => {
 		// Verify streaming past a simulated large facets payload across small chunks
 		const hugeFacets = JSON.stringify({

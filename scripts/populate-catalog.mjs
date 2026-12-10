@@ -12,7 +12,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fetchProductDetails, fetchSitemapEntries } from "../src/haas.ts";
+import { fetchLiveStockForSku, fetchProductDetails, fetchSitemapEntries } from "../src/haas.ts";
 
 const HAAS_CATEGORIES_URL = "https://www.haastooling.com/api/commerce/catalogs/getCategories";
 const HAAS_SEARCH_URL = "https://www.haastooling.com/api/commerce/product/searchProducts";
@@ -20,20 +20,61 @@ const HAAS_SITEMAP_URL = "https://www.haastooling.com/sitemaps/product-sitemap-e
 const USER_AGENT = "HaasToolingMonitor/1.0 (+https://github.com/jlsmachine/haas-tooling-monitor)";
 const PAGE_SIZE = 200;
 const CONCURRENCY = 6;
+const STOCK_CONCURRENCY = 20;
 
 function parseArgs(argv) {
 	const args = {
 		workerUrl: process.env.HAAS_MONITOR_URL || "",
 		token: process.env.HAAS_ADMIN_TOKEN || "",
 		dryRun: false,
+		stockOnly: false,
+		skipStock: false,
 	};
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
 		if (a === "--worker-url" && argv[i + 1]) args.workerUrl = argv[++i];
 		else if (a === "--token" && argv[i + 1]) args.token = argv[++i];
 		else if (a === "--dry-run") args.dryRun = true;
+		else if (a === "--stock-only") args.stockOnly = true;
+		else if (a === "--skip-stock") args.skipStock = true;
 	}
 	return args;
+}
+
+async function fetchStockMapForSkus(skus) {
+	const stocks = {};
+	const counts = { INSTOCK: 0, LOWSTOCK: 0, VERYLOWSTOCK: 0, BACKORDER: 0, OUTOFSTOCK: 0, DISCONTINUED: 0, UNKNOWN: 0 };
+	let completed = 0;
+	const startedAt = Date.now();
+
+	await runPool(skus, STOCK_CONCURRENCY, async (sku) => {
+		let info = null;
+		for (let attempt = 1; attempt <= 3; attempt++) {
+			info = await fetchLiveStockForSku(sku);
+			if (info.stockStatus !== null || attempt === 3) break;
+			await new Promise((r) => setTimeout(r, 150 * attempt));
+		}
+		if (info && info.stockStatus) {
+			const patch = {
+				st: info.stockStatus,
+				sq: info.stockQty,
+			};
+			if (info.isStockRounded) patch.sr = true;
+			if (info.backorderDate) patch.bd = info.backorderDate;
+			stocks[sku] = patch;
+			counts[info.stockStatus] = (counts[info.stockStatus] || 0) + 1;
+		} else {
+			counts.UNKNOWN += 1;
+		}
+		completed += 1;
+		if (completed % 1000 === 0 || completed === skus.length) {
+			const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+			console.log(`    Stock levels fetched: ${completed}/${skus.length} (${elapsedSec}s)`);
+		}
+	});
+
+	console.log("    Stock breakdown:", JSON.stringify(counts));
+	return stocks;
 }
 
 async function fetchJsonWithRetry(url, retries = 3) {
@@ -118,6 +159,55 @@ async function main() {
 				// ignore
 			}
 		}
+	}
+
+	if (args.stockOnly) {
+		console.log("1/2 Fetching all Haas Tooling & Service Part SKUs for stock sync...");
+		const sitemapEntries = await fetchSitemapEntries(HAAS_SITEMAP_URL, "product");
+		const skuSet = new Set(sitemapEntries.map((e) => e.sku));
+		let page = 0;
+		let totalPages = 1;
+		while (page < totalPages && page < 15) {
+			const body = JSON.stringify([
+				{ query: ":relevance:category:hpecomm-svc", currentPage: page, pageSize: PAGE_SIZE },
+			]);
+			const data = await fetchJsonWithRetry(`${HAAS_SEARCH_URL}?body=${encodeURIComponent(body)}`);
+			totalPages = Number(data?.pagination?.totalPages ?? 1);
+			for (const p of data?.products ?? []) {
+				if (p?.code) skuSet.add(p.code);
+			}
+			page += 1;
+		}
+		const allSkus = Array.from(skuSet);
+		console.log(`    Found ${allSkus.length} SKUs. Fetching live stock & backorder dates...`);
+		const stocks = await fetchStockMapForSkus(allSkus);
+
+		if (args.dryRun) {
+			console.log("2/2 --dry-run enabled; skipping upload.");
+			return;
+		}
+		if (!args.workerUrl || !args.token) {
+			console.error(
+				"Provide --worker-url (or HAAS_MONITOR_URL) and --token (or .secrets.json ADMIN_TOKEN).",
+			);
+			process.exit(1);
+		}
+		const stockSyncUrl = `${args.workerUrl.replace(/\/+$/, "")}/api/catalog/stock-sync`;
+		console.log(`2/2 Uploading stock patch (${Object.keys(stocks).length} SKUs) to ${stockSyncUrl}...`);
+		const uploadRes = await fetch(stockSyncUrl, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${args.token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({ updatedAt: new Date().toISOString(), stocks }),
+		});
+		if (!uploadRes.ok) {
+			const text = await uploadRes.text();
+			throw new Error(`Stock sync failed (HTTP ${uploadRes.status}): ${text}`);
+		}
+		console.log("Stock sync complete:", JSON.stringify(await uploadRes.json(), null, 2));
+		return;
 	}
 
 	console.log("1/4 Fetching Haas Tooling category tree, service parts list, & product sitemap...");
@@ -281,6 +371,20 @@ async function main() {
 	const items = Array.from(recordsBySku.values()).sort((a, b) =>
 		a.s.localeCompare(b.s, "en", { numeric: true }),
 	);
+	if (!args.skipStock) {
+		console.log(`    Enriching live stock status & backorder dates for ${items.length} SKUs...`);
+		const stockMap = await fetchStockMapForSkus(items.map((item) => item.s));
+		for (const item of items) {
+			const patch = stockMap[item.s];
+			if (!patch) continue;
+			if (patch.st) item.st = patch.st;
+			if (typeof patch.sq === "number") item.sq = patch.sq;
+			if (patch.sr) item.sr = true;
+			if (patch.bd) item.bd = patch.bd;
+			if (patch.st === "DISCONTINUED") item.a = "Discontinued";
+			else if (patch.st === "BACKORDER") item.a = "Back Order";
+		}
+	}
 	const coveredSitemapCount = sitemapEntries.filter((e) => recordsBySku.has(e.sku)).length;
 
 	const indexPayload = {

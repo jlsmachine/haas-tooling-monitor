@@ -745,6 +745,71 @@ export function renderDashboardHtml(
     }
     .prefix-chip.active span.cnt { color: var(--accent-text); opacity: 0.9; }
 
+    .status-filter-bar {
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(18, 18, 21, 0.72);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      align-items: center;
+    }
+    .status-chip {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.12s;
+    }
+    .status-chip svg { width: 12px; height: 12px; flex-shrink: 0; }
+    .status-chip:hover { color: var(--text); border-color: var(--border-strong); }
+    .status-chip span.cnt {
+      font-size: 11px;
+      color: var(--text-dim);
+      font-variant-numeric: tabular-nums;
+    }
+    .status-chip[data-sf="in_stock"].active {
+      background: var(--ok-soft);
+      border-color: rgba(34, 197, 94, 0.55);
+      color: var(--ok-text);
+    }
+    .status-chip[data-sf="in_stock"].active span.cnt { color: var(--ok-text); opacity: 0.9; }
+    .status-chip[data-sf="backorder"].active {
+      background: var(--warn-soft);
+      border-color: rgba(245, 158, 11, 0.55);
+      color: var(--warn-text);
+    }
+    .status-chip[data-sf="backorder"].active span.cnt { color: var(--warn-text); opacity: 0.9; }
+    .status-chip[data-sf="discontinued"].active {
+      background: var(--err-soft);
+      border-color: rgba(239, 68, 68, 0.55);
+      color: var(--err-text);
+    }
+    .status-chip[data-sf="discontinued"].active span.cnt { color: var(--err-text); opacity: 0.9; }
+    .status-chip[data-sf="on_sale"].active {
+      background: rgba(220, 38, 38, 0.22);
+      border-color: rgba(248, 113, 113, 0.55);
+      color: #fca5a5;
+    }
+    .status-chip[data-sf="on_sale"].active span.cnt { color: #fca5a5; opacity: 0.9; }
+    .status-filter-hint {
+      margin-left: auto;
+      font-size: 11px;
+      color: var(--text-dim);
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
     .catalog-layout {
       display: grid;
       grid-template-columns: minmax(0, 1fr) 360px;
@@ -1153,6 +1218,7 @@ export function renderDashboardHtml(
     </section>
 
     <section id="view-all" class="detail-panel hidden">
+      <div id="all-status-bar" class="status-filter-bar"></div>
       <div class="toolbar">
         <input id="all-search" class="search-input" type="search" placeholder="Search SKU, product name, category, or description across all jobs..." />
         <select id="all-category" class="cat-select">
@@ -1251,6 +1317,7 @@ export function renderDashboardHtml(
         <span class="prefix-label">Categories</span>
         <span class="muted" style="font-size:12px;">Loading categories...</span>
       </div>
+      <div id="catalog-status-bar" class="status-filter-bar"></div>
       <div class="toolbar">
         <input id="catalog-search" class="search-input" type="search" placeholder="Search SKU, product name, or category across the full catalog..." />
         <select id="catalog-subcat" class="cat-select" style="flex:0 1 210px;">
@@ -1369,8 +1436,10 @@ export function renderDashboardHtml(
       let selectedJobId = allJobs[0] ? allJobs[0].id : null;
       let jobSearch = "";
       let jobCategory = "";
+      let jobStatuses = [];
       let allSearch = "";
       let allCategory = "";
+      let allStatuses = [];
       let priceFilter = "all";
       let priceSearch = "";
       let priceCategory = "";
@@ -1418,9 +1487,11 @@ export function renderDashboardHtml(
       const allMatchCount = document.getElementById("all-match-count");
       const allClearBtn = document.getElementById("all-clear");
       const allFindsBody = document.getElementById("all-finds-body");
+      const allStatusBar = document.getElementById("all-status-bar");
 
       // Catalog browser state
       const catalogTopCatBar = document.getElementById("catalog-topcat-bar");
+      const catalogStatusBar = document.getElementById("catalog-status-bar");
       const catalogSearchInput = document.getElementById("catalog-search");
       const catalogSubCatSelect = document.getElementById("catalog-subcat");
       const catalogPrefixSelect = document.getElementById("catalog-prefix");
@@ -1442,6 +1513,7 @@ export function renderDashboardHtml(
         category: "",
         prefix: "",
         query: "",
+        statuses: [],
         sort: "asc",
         page: 1,
         limit: 50,
@@ -1810,6 +1882,7 @@ export function renderDashboardHtml(
         } else if (
           stockStatus === "INSTOCK" ||
           stockStatus === "LOWSTOCK" ||
+          stockStatus === "VERYLOWSTOCK" ||
           (stockQty !== null && stockQty > 0)
         ) {
           const qtyLabel =
@@ -1849,6 +1922,145 @@ export function renderDashboardHtml(
         );
       }
 
+      const STATUS_FILTER_DEFS = [
+        { key: "in_stock", label: "In Stock", icon: ICON_CHECK },
+        { key: "backorder", label: "Backordered", icon: ICON_CLOCK },
+        { key: "discontinued", label: "Discontinued", icon: ICON_X },
+        { key: "on_sale", label: "On Sale", icon: ICON_TAG },
+      ];
+
+      function toggleStatusInList(list, key) {
+        return list.includes(key) ? list.filter((k) => k !== key) : [...list, key];
+      }
+
+      function describeActiveStatuses(selected) {
+        if (!selected || selected.length === 0) return "Multi-select";
+        const availLabels = [];
+        if (selected.includes("in_stock")) availLabels.push("In Stock");
+        if (selected.includes("backorder")) availLabels.push("Backordered");
+        if (selected.includes("discontinued")) availLabels.push("Discontinued");
+        const hasSale = selected.includes("on_sale");
+        if (availLabels.length === 0 && hasSale) return "On Sale";
+        const availText =
+          availLabels.length > 1 ? "(" + availLabels.join(" or ") + ")" : availLabels[0];
+        return hasSale ? availText + " + On Sale" : availText;
+      }
+
+      function renderStatusFilterBar(container, selected, counts, onToggle, onReset) {
+        if (!container) return;
+        const chipsHtml = STATUS_FILTER_DEFS.map((def) => {
+          const active = selected.includes(def.key);
+          const countVal = counts && typeof counts[def.key] === "number" ? counts[def.key] : null;
+          const cntHtml =
+            countVal !== null ? ' <span class="cnt">' + countVal.toLocaleString("en-US") + "</span>" : "";
+          return (
+            '<button type="button" class="status-chip' +
+            (active ? " active" : "") +
+            '" data-sf="' +
+            def.key +
+            '" aria-pressed="' +
+            String(active) +
+            '">' +
+            def.icon +
+            "<span>" +
+            def.label +
+            "</span>" +
+            cntHtml +
+            "</button>"
+          );
+        }).join("");
+
+        const hintText = describeActiveStatuses(selected);
+        const resetHtml =
+          selected.length > 0
+            ? '<button type="button" class="clear-btn" data-sf-reset="1">Reset</button>'
+            : "";
+
+        container.innerHTML =
+          '<span class="prefix-label">Status</span>' +
+          chipsHtml +
+          '<span class="status-filter-hint"><span>' +
+          esc(hintText) +
+          "</span>" +
+          resetHtml +
+          "</span>";
+
+        container.querySelectorAll("[data-sf]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const key = btn.getAttribute("data-sf");
+            if (key) onToggle(key);
+          });
+        });
+        const resetBtn = container.querySelector("[data-sf-reset]");
+        if (resetBtn) {
+          resetBtn.addEventListener("click", () => onReset());
+        }
+      }
+
+      function getClientStatusFlags(item) {
+        const live = liveStockCache.get(item.sku) || null;
+        const st = (live && live.stockStatus) || item.stockStatus || null;
+        const qty =
+          live && typeof live.stockQty === "number"
+            ? live.stockQty
+            : typeof item.stockQty === "number"
+              ? item.stockQty
+              : null;
+        const availLower = String(item.availability || "").toLowerCase();
+        const isDiscontinued =
+          Boolean(live && live.discontinued) ||
+          st === "DISCONTINUED" ||
+          (st === null && availLower.includes("discontinued"));
+        const isBackordered =
+          !isDiscontinued &&
+          (st === "BACKORDER" || (st === null && availLower.includes("back")));
+        const isInStock =
+          !isDiscontinued &&
+          !isBackordered &&
+          (st === "INSTOCK" ||
+            st === "LOWSTOCK" ||
+            st === "VERYLOWSTOCK" ||
+            (st === null && qty !== null && qty > 0) ||
+            (st === null &&
+              qty === null &&
+              !availLower.includes("out") &&
+              (availLower.includes("in stock") || availLower === "available")));
+        const isOnSale = Boolean(
+          item.onSale || item.salePrice || availLower.includes("sale"),
+        );
+        return { isInStock, isBackordered, isDiscontinued, isOnSale };
+      }
+
+      function computeClientStatusCounts(items) {
+        const counts = { in_stock: 0, backorder: 0, discontinued: 0, on_sale: 0 };
+        for (const item of items) {
+          const f = getClientStatusFlags(item);
+          if (f.isInStock) counts.in_stock += 1;
+          if (f.isBackordered) counts.backorder += 1;
+          if (f.isDiscontinued) counts.discontinued += 1;
+          if (f.isOnSale) counts.on_sale += 1;
+        }
+        return counts;
+      }
+
+      function matchesClientStatuses(item, selected) {
+        if (!selected || selected.length === 0) return true;
+        const f = getClientStatusFlags(item);
+        const wantInStock = selected.includes("in_stock");
+        const wantBackorder = selected.includes("backorder");
+        const wantDiscontinued = selected.includes("discontinued");
+        const hasAvail = wantInStock || wantBackorder || wantDiscontinued;
+        if (hasAvail) {
+          const ok =
+            (wantInStock && f.isInStock) ||
+            (wantBackorder && f.isBackordered) ||
+            (wantDiscontinued && f.isDiscontinued);
+          if (!ok) return false;
+        }
+        if (selected.includes("on_sale") && !f.isOnSale) return false;
+        return true;
+      }
+
       async function hydrateVisibleStock(items) {
         const gen = ++stockHydrateGen;
         const missing = [];
@@ -1856,9 +2068,12 @@ export function renderDashboardHtml(
         for (const item of items) {
           if (!item || !item.sku || seen.has(item.sku)) continue;
           seen.add(item.sku);
+          const hasStoredStatus = Boolean(item.stockStatus);
+          const needsBoDate = item.stockStatus === "BACKORDER" && !item.backorderDate;
           const alreadyHasDetailed =
             liveStockCache.has(item.sku) ||
-            typeof item.stockQty === "number" ||
+            (hasStoredStatus && !needsBoDate) ||
+            (typeof item.stockQty === "number" && !needsBoDate) ||
             Boolean(item.backorderDate);
           if (!alreadyHasDetailed) {
             missing.push(item.sku);
@@ -2134,6 +2349,7 @@ export function renderDashboardHtml(
         if (catalogState.category) params.set("category", catalogState.category);
         if (catalogState.prefix) params.set("prefix", catalogState.prefix);
         if (catalogState.query) params.set("q", catalogState.query);
+        if (catalogState.statuses.length > 0) params.set("status", catalogState.statuses.join(","));
 
         try {
           const res = await fetch("/api/skus?" + params.toString());
@@ -2187,6 +2403,22 @@ export function renderDashboardHtml(
           });
         });
 
+        renderStatusFilterBar(
+          catalogStatusBar,
+          catalogState.statuses,
+          data.statusCounts || null,
+          (key) => {
+            catalogState.statuses = toggleStatusInList(catalogState.statuses, key);
+            catalogState.page = 1;
+            fetchCatalogSkus();
+          },
+          () => {
+            catalogState.statuses = [];
+            catalogState.page = 1;
+            fetchCatalogSkus();
+          },
+        );
+
         const subCats = Array.isArray(data.categories) ? data.categories : [];
         catalogSubCatSelect.innerHTML =
           '<option value="">All Subcategories (' +
@@ -2238,7 +2470,13 @@ export function renderDashboardHtml(
               data.filteredTotal.toLocaleString("en-US");
         catalogClearBtn.classList.toggle(
           "hidden",
-          !(catalogState.topCategory || catalogState.category || catalogState.prefix || catalogState.query),
+          !(
+            catalogState.topCategory ||
+            catalogState.category ||
+            catalogState.prefix ||
+            catalogState.query ||
+            catalogState.statuses.length > 0
+          ),
         );
         updateCatalogWatchCatButton();
 
@@ -2304,6 +2542,7 @@ export function renderDashboardHtml(
         selectedJobId = jobId;
         jobSearch = "";
         jobCategory = "";
+        jobStatuses = [];
         syncHash();
         renderJobsView();
       }
@@ -2432,7 +2671,10 @@ export function renderDashboardHtml(
 
         const products = Array.isArray(job.products) ? job.products : [];
         const categories = uniqueCategories(products);
-        const filteredProducts = products.filter((p) => matchesQuery(p, jobSearch, jobCategory));
+        const queryFilteredProducts = products.filter((p) => matchesQuery(p, jobSearch, jobCategory));
+        const filteredProducts = queryFilteredProducts.filter((p) =>
+          matchesClientStatuses(p, jobStatuses),
+        );
 
         const errorHtml =
           job.status === "error"
@@ -2444,7 +2686,8 @@ export function renderDashboardHtml(
         const productsSectionHtml =
           job.status === "error" && products.length === 0
             ? ""
-            : '<div class="toolbar">' +
+            : '<div id="job-status-bar" class="status-filter-bar"></div>' +
+              '<div class="toolbar">' +
               '<input id="job-search" class="search-input" type="search" placeholder="Filter this job by SKU, product name, category, or description..." value="' +
               esc(jobSearch) +
               '" />' +
@@ -2472,7 +2715,7 @@ export function renderDashboardHtml(
               products.length +
               "</span>" +
               '<button id="job-clear" class="clear-btn' +
-              (jobSearch || jobCategory ? "" : " hidden") +
+              (jobSearch || jobCategory || jobStatuses.length > 0 ? "" : " hidden") +
               '" type="button">Clear</button>' +
               "</div>" +
               "</div>" +
@@ -2527,16 +2770,41 @@ export function renderDashboardHtml(
         const clearEl = document.getElementById("job-clear");
         const tbodyEl = document.getElementById("job-products-body");
         const countEl = document.getElementById("job-match-count");
+        const jobStatusBarEl = document.getElementById("job-status-bar");
 
-        const updateJobTable = () => {
-          const next = products.filter((p) => matchesQuery(p, jobSearch, jobCategory));
-          if (tbodyEl) tbodyEl.innerHTML = renderProductRows(next, false);
-          if (countEl) countEl.textContent = "Showing " + next.length + " of " + products.length;
-          if (clearEl) clearEl.classList.toggle("hidden", !(jobSearch || jobCategory));
-          hydrateVisibleStock(next);
+        const renderJobStatusBar = (baseProducts) => {
+          renderStatusFilterBar(
+            jobStatusBarEl,
+            jobStatuses,
+            computeClientStatusCounts(baseProducts),
+            (key) => {
+              jobStatuses = toggleStatusInList(jobStatuses, key);
+              updateJobTable();
+            },
+            () => {
+              jobStatuses = [];
+              updateJobTable();
+            },
+          );
         };
 
-        hydrateVisibleStock(filteredProducts);
+        const updateJobTable = () => {
+          const base = products.filter((p) => matchesQuery(p, jobSearch, jobCategory));
+          renderJobStatusBar(base);
+          const next = base.filter((p) => matchesClientStatuses(p, jobStatuses));
+          if (tbodyEl) tbodyEl.innerHTML = renderProductRows(next, false);
+          if (countEl) countEl.textContent = "Showing " + next.length + " of " + products.length;
+          if (clearEl)
+            clearEl.classList.toggle("hidden", !(jobSearch || jobCategory || jobStatuses.length > 0));
+          hydrateVisibleStock(next).then(() => {
+            renderJobStatusBar(products.filter((p) => matchesQuery(p, jobSearch, jobCategory)));
+          });
+        };
+
+        renderJobStatusBar(queryFilteredProducts);
+        hydrateVisibleStock(filteredProducts).then(() => {
+          renderJobStatusBar(products.filter((p) => matchesQuery(p, jobSearch, jobCategory)));
+        });
 
         if (searchEl) {
           searchEl.addEventListener("input", (e) => {
@@ -2554,6 +2822,7 @@ export function renderDashboardHtml(
           clearEl.addEventListener("click", () => {
             jobSearch = "";
             jobCategory = "";
+            jobStatuses = [];
             if (searchEl) searchEl.value = "";
             if (catEl) catEl.value = "";
             updateJobTable();
@@ -2637,11 +2906,39 @@ export function renderDashboardHtml(
       }
 
       function renderAllFinds() {
-        const filtered = allFinds.filter((p) => matchesQuery(p, allSearch, allCategory));
+        const base = allFinds.filter((p) => matchesQuery(p, allSearch, allCategory));
+        renderStatusFilterBar(
+          allStatusBar,
+          allStatuses,
+          computeClientStatusCounts(base),
+          (key) => {
+            allStatuses = toggleStatusInList(allStatuses, key);
+            renderAllFinds();
+          },
+          () => {
+            allStatuses = [];
+            renderAllFinds();
+          },
+        );
+        const filtered = base.filter((p) => matchesClientStatuses(p, allStatuses));
         allMatchCount.textContent = "Showing " + filtered.length + " of " + allFinds.length;
-        allClearBtn.classList.toggle("hidden", !(allSearch || allCategory));
+        allClearBtn.classList.toggle("hidden", !(allSearch || allCategory || allStatuses.length > 0));
         allFindsBody.innerHTML = renderProductRows(filtered, true);
-        hydrateVisibleStock(filtered);
+        hydrateVisibleStock(filtered).then(() => {
+          renderStatusFilterBar(
+            allStatusBar,
+            allStatuses,
+            computeClientStatusCounts(allFinds.filter((p) => matchesQuery(p, allSearch, allCategory))),
+            (key) => {
+              allStatuses = toggleStatusInList(allStatuses, key);
+              renderAllFinds();
+            },
+            () => {
+              allStatuses = [];
+              renderAllFinds();
+            },
+          );
+        });
 
         allFindsBody.querySelectorAll("[data-jump-job]").forEach((btn) => {
           btn.addEventListener("click", () => {
@@ -2730,6 +3027,7 @@ export function renderDashboardHtml(
         catalogState.category = "";
         catalogState.prefix = "";
         catalogState.query = "";
+        catalogState.statuses = [];
         catalogState.page = 1;
         catalogSearchInput.value = "";
         catalogSubCatSelect.value = "";
@@ -2778,6 +3076,7 @@ export function renderDashboardHtml(
       allClearBtn.addEventListener("click", () => {
         allSearch = "";
         allCategory = "";
+        allStatuses = [];
         allSearchInput.value = "";
         allCategorySelect.value = "";
         renderAllFinds();

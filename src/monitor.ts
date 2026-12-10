@@ -13,15 +13,19 @@ import type {
 	CatalogSkuItem,
 	CatalogSkusPage,
 	CatalogSort,
+	CatalogStatusCounts,
+	CatalogStatusFilter,
 	CategoryCount,
 	CheckOptions,
 	CompactCatalogRecord,
+	CompactStockPatch,
 	PriceSnapshotEntry,
 	PricingBreakdown,
 	ProductInfo,
 	RunSummary,
 	SkuPrefixCount,
 	StockInfo,
+	StockStatus,
 	TopCategoryCount,
 	TrackedJob,
 } from "./types.ts";
@@ -501,14 +505,19 @@ export async function mergeProductsIntoCatalogIndex(
 			});
 			catKeyToIdx.set(key, ci);
 		}
-		itemsBySku.set(p.sku, {
+		const nextRec: CompactCatalogRecord = {
 			s: p.sku,
 			n: p.name,
 			ci,
 			p: p.price,
 			u: p.currency,
 			a: p.availability,
-		});
+		};
+		if (p.stockStatus) nextRec.st = p.stockStatus;
+		if (typeof p.stockQty === "number") nextRec.sq = p.stockQty;
+		if (p.isStockRounded) nextRec.sr = true;
+		if (p.backorderDate) nextRec.bd = p.backorderDate;
+		itemsBySku.set(p.sku, nextRec);
 	}
 
 	await saveCatalogIndex(env, {
@@ -518,11 +527,56 @@ export async function mergeProductsIntoCatalogIndex(
 	});
 }
 
+export async function patchCatalogStock(
+	env: Env,
+	stocks: Record<string, CompactStockPatch>,
+	updatedAt: string,
+): Promise<{ updatedCount: number; totalItems: number } | null> {
+	const existing = await getCatalogIndex(env);
+	if (!existing) return null;
+
+	let updatedCount = 0;
+	const updatedItems = existing.items.map((rec) => {
+		const patch = stocks[rec.s];
+		if (!patch) return rec;
+		updatedCount += 1;
+		const next: CompactCatalogRecord = {
+			s: rec.s,
+			n: rec.n,
+			ci: rec.ci,
+			p: rec.p,
+			u: rec.u,
+			a:
+				patch.st === "DISCONTINUED"
+					? "Discontinued"
+					: patch.st === "BACKORDER"
+						? "Back Order"
+						: patch.st === "OUTOFSTOCK"
+							? "Out of Stock"
+							: rec.a,
+		};
+		if (patch.st !== null && patch.st !== undefined) next.st = patch.st;
+		if (typeof patch.sq === "number") next.sq = patch.sq;
+		if (patch.sr) next.sr = true;
+		if (patch.bd) next.bd = patch.bd;
+		return next;
+	});
+
+	await saveCatalogIndex(env, {
+		updatedAt,
+		categories: existing.categories,
+		items: updatedItems,
+	});
+
+	return { updatedCount, totalItems: updatedItems.length };
+}
+
 export interface QuerySkusOptions {
 	topCategory?: string;
 	category?: string;
 	prefix?: string;
 	query?: string;
+	statuses?: CatalogStatusFilter[];
 	page?: number;
 	limit?: number;
 	sort?: CatalogSort;
@@ -638,6 +692,10 @@ export async function queryTrackedSkus(
 		fallbackPrice: string | null;
 		currency: string | null;
 		availability: string | null;
+		stockStatus: StockStatus | null;
+		stockQty: number | null;
+		isStockRounded: boolean;
+		backorderDate: string | null;
 		isNew: boolean;
 		recent: ProductInfo | null;
 	}
@@ -679,6 +737,10 @@ export async function queryTrackedSkus(
 				fallbackPrice: recent?.price ?? rec.p,
 				currency: recent?.currency ?? rec.u,
 				availability: recent?.availability ?? rec.a,
+				stockStatus: rec.st ?? recent?.stockStatus ?? null,
+				stockQty: typeof rec.sq === "number" ? rec.sq : (recent?.stockQty ?? null),
+				isStockRounded: Boolean(rec.sr || recent?.isStockRounded),
+				backorderDate: rec.bd ?? recent?.backorderDate ?? null,
 				isNew: recent !== null,
 				recent,
 			});
@@ -704,6 +766,10 @@ export async function queryTrackedSkus(
 				fallbackPrice: recent.price,
 				currency: recent.currency,
 				availability: recent.availability,
+				stockStatus: recent.stockStatus ?? null,
+				stockQty: recent.stockQty ?? null,
+				isStockRounded: Boolean(recent.isStockRounded),
+				backorderDate: recent.backorderDate ?? null,
 				isNew: true,
 				recent,
 			});
@@ -729,6 +795,10 @@ export async function queryTrackedSkus(
 				fallbackPrice: recent?.price ?? null,
 				currency: recent?.currency ?? null,
 				availability: recent?.availability ?? null,
+				stockStatus: recent?.stockStatus ?? null,
+				stockQty: recent?.stockQty ?? null,
+				isStockRounded: Boolean(recent?.isStockRounded),
+				backorderDate: recent?.backorderDate ?? null,
 				isNew: recent !== null,
 				recent,
 			});
@@ -744,6 +814,21 @@ export async function queryTrackedSkus(
 	const query = (options.query ?? "").trim();
 	const queryLower = query.toLowerCase();
 
+	const validStatusFilters = new Set<CatalogStatusFilter>([
+		"in_stock",
+		"backorder",
+		"discontinued",
+		"on_sale",
+	]);
+	const statuses: CatalogStatusFilter[] = Array.from(
+		new Set((options.statuses ?? []).filter((s): s is CatalogStatusFilter => validStatusFilters.has(s))),
+	);
+	const filterInStock = statuses.includes("in_stock");
+	const filterBackorder = statuses.includes("backorder");
+	const filterDiscontinued = statuses.includes("discontinued");
+	const hasAvailFilter = filterInStock || filterBackorder || filterDiscontinued;
+	const filterOnSale = statuses.includes("on_sale");
+
 	const validSorts = new Set<CatalogSort>([
 		"asc",
 		"desc",
@@ -754,8 +839,14 @@ export async function queryTrackedSkus(
 	]);
 	const sort: CatalogSort = options.sort && validSorts.has(options.sort) ? options.sort : "asc";
 
-	// Build subcategory list scoped to selected topCategory & filter rows in a single pass
+	// Build subcategory list scoped to selected topCategory, tally status counts, & filter rows in a single pass
 	const subCategoryCounts = new Map<string, CategoryCount>();
+	const statusCounts: CatalogStatusCounts = {
+		in_stock: 0,
+		backorder: 0,
+		discontinued: 0,
+		on_sale: 0,
+	};
 	const filtered: LiteRow[] = [];
 
 	for (let i = 0; i < rows.length; i++) {
@@ -794,6 +885,44 @@ export async function queryTrackedSkus(
 				continue;
 			}
 		}
+
+		const st = row.stockStatus;
+		const availLower = row.availability ? row.availability.toLowerCase() : "";
+		const snap = priceSnapshot?.[row.sku];
+
+		const isDiscontinued =
+			st === "DISCONTINUED" || (st === null && availLower.includes("discontinued"));
+		const isBackordered =
+			!isDiscontinued && (st === "BACKORDER" || (st === null && availLower.includes("back")));
+		const isInStock =
+			!isDiscontinued &&
+			!isBackordered &&
+			(st === "INSTOCK" ||
+				st === "LOWSTOCK" ||
+				st === "VERYLOWSTOCK" ||
+				(st === null && row.stockQty !== null && row.stockQty > 0) ||
+				(st === null &&
+					row.stockQty === null &&
+					!availLower.includes("out") &&
+					(availLower.includes("in stock") || availLower === "available")));
+		const isOnSale =
+			(snap !== undefined && (snap[2] === 1 || (snap[1] > 0 && snap[0] > 0 && snap[0] < snap[1]))) ||
+			availLower.includes("sale");
+
+		if (isInStock) statusCounts.in_stock += 1;
+		if (isBackordered) statusCounts.backorder += 1;
+		if (isDiscontinued) statusCounts.discontinued += 1;
+		if (isOnSale) statusCounts.on_sale += 1;
+
+		if (hasAvailFilter) {
+			const availMatch =
+				(filterInStock && isInStock) ||
+				(filterBackorder && isBackordered) ||
+				(filterDiscontinued && isDiscontinued);
+			if (!availMatch) continue;
+		}
+		if (filterOnSale && !isOnSale) continue;
+
 		filtered.push(row);
 	}
 
@@ -912,10 +1041,10 @@ export async function queryTrackedSkus(
 			onSale,
 			currency: row.currency,
 			availability: row.availability,
-			stockQty: row.recent?.stockQty ?? null,
-			stockStatus: row.recent?.stockStatus ?? null,
-			isStockRounded: row.recent?.isStockRounded,
-			backorderDate: row.recent?.backorderDate ?? null,
+			stockQty: row.stockQty,
+			stockStatus: row.stockStatus,
+			isStockRounded: row.isStockRounded,
+			backorderDate: row.backorderDate,
 			product: row.recent,
 		};
 	});
@@ -933,6 +1062,8 @@ export async function queryTrackedSkus(
 		prefix: prefixFilter,
 		query,
 		sort,
+		statuses,
+		statusCounts,
 		topCategories,
 		categories,
 		prefixes,

@@ -5,6 +5,7 @@ import {
 	lookupTrackedSku,
 	lookupTrackedStockBatch,
 	parseWinnersCircleDiscountPct,
+	patchCatalogStock,
 	queryTrackedSkus,
 	runMonitorCheck,
 	saveCatalogIndex,
@@ -25,6 +26,8 @@ import {
 	getOptionalVar,
 	type CatalogIndex,
 	type CatalogSort,
+	type CatalogStatusFilter,
+	type CompactStockPatch,
 	type PriceChange,
 	type PriceRunSummary,
 	type PriceSnapshotEntry,
@@ -315,16 +318,81 @@ export default {
 				const sort: CatalogSort =
 					sortParam && allowedSorts.has(sortParam) ? sortParam : "asc";
 
+				const allowedStatuses = new Set<CatalogStatusFilter>([
+					"in_stock",
+					"backorder",
+					"discontinued",
+					"on_sale",
+				]);
+				const statuses = url.searchParams
+					.getAll("status")
+					.flatMap((v) => v.split(","))
+					.map((v) => v.trim().toLowerCase() as CatalogStatusFilter)
+					.filter((v) => allowedStatuses.has(v));
+
 				const result = await queryTrackedSkus(env, {
 					topCategory,
 					category,
 					prefix,
 					query,
+					statuses,
 					page: Number.isNaN(page) ? 1 : page,
 					limit: Number.isNaN(limit) ? 100 : limit,
 					sort,
 				});
 				return Response.json(result);
+			}
+
+			if (request.method === "POST" && url.pathname === "/api/catalog/stock-sync") {
+				const adminToken = getOptionalVar(env, "ADMIN_TOKEN");
+				if (!adminToken) {
+					return Response.json(
+						{ error: "ADMIN_TOKEN secret is not configured on this Worker." },
+						{ status: 503 },
+					);
+				}
+
+				const authorized = await verifyBearerToken(
+					request.headers.get("Authorization"),
+					adminToken,
+				);
+				if (!authorized) {
+					return Response.json({ error: "Unauthorized" }, { status: 401 });
+				}
+
+				const payload = (await request.json()) as {
+					updatedAt?: unknown;
+					stocks?: Record<string, CompactStockPatch>;
+				};
+				if (!payload.stocks || typeof payload.stocks !== "object" || Array.isArray(payload.stocks)) {
+					return Response.json(
+						{ error: "Invalid stock-sync payload: expected { stocks: Record<string, CompactStockPatch> }" },
+						{ status: 400 },
+					);
+				}
+
+				const updatedAt =
+					typeof payload.updatedAt === "string" && payload.updatedAt.trim()
+						? payload.updatedAt
+						: new Date().toISOString();
+				const summary = await patchCatalogStock(env, payload.stocks, updatedAt);
+				if (!summary) {
+					return Response.json(
+						{ error: "Catalog index not yet initialized; run full /api/catalog/sync first." },
+						{ status: 404 },
+					);
+				}
+
+				console.log(
+					JSON.stringify({
+						message: "catalog stock synced",
+						updatedCount: summary.updatedCount,
+						totalItems: summary.totalItems,
+						updatedAt,
+					}),
+				);
+
+				return Response.json({ ok: true, updatedAt, ...summary });
 			}
 
 			if (request.method === "POST" && url.pathname === "/api/catalog/sync") {

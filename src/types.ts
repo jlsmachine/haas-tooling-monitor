@@ -1,4 +1,19 @@
-export type StockStatus = "INSTOCK" | "LOWSTOCK" | "BACKORDER" | "OUTOFSTOCK" | "DISCONTINUED";
+export type StockStatus =
+	| "INSTOCK"
+	| "LOWSTOCK"
+	| "VERYLOWSTOCK"
+	| "BACKORDER"
+	| "OUTOFSTOCK"
+	| "DISCONTINUED";
+
+export type CatalogStatusFilter = "in_stock" | "backorder" | "discontinued" | "on_sale";
+
+export interface CatalogStatusCounts {
+	in_stock: number;
+	backorder: number;
+	discontinued: number;
+	on_sale: number;
+}
 
 export interface StockInfo {
 	sku: string;
@@ -93,6 +108,17 @@ export interface CompactCatalogRecord {
 	p: string | null;
 	u: string | null;
 	a: string | null;
+	st?: StockStatus | null;
+	sq?: number | null;
+	sr?: boolean;
+	bd?: string | null;
+}
+
+export interface CompactStockPatch {
+	st: StockStatus | null;
+	sq: number | null;
+	sr?: boolean;
+	bd?: string | null;
 }
 
 export interface CatalogIndex {
@@ -149,6 +175,8 @@ export interface CatalogSkusPage {
 	prefix: string;
 	query: string;
 	sort: CatalogSort;
+	statuses: CatalogStatusFilter[];
+	statusCounts: CatalogStatusCounts;
 	topCategories: TopCategoryCount[];
 	categories: CategoryCount[];
 	prefixes: SkuPrefixCount[];

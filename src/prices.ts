@@ -479,7 +479,18 @@ async function finalizePriceSweep(
 			const fresh = state.collected[rec.s];
 			if (!fresh) return rec;
 			const nextPrice = fresh[0].toFixed(2);
-			const nextStatus = fresh[2] === 1 ? "Sale" : rec.a === "Sale" ? "Available" : rec.a;
+			const isSpecialAvail =
+				rec.st === "DISCONTINUED" ||
+				rec.st === "BACKORDER" ||
+				rec.a === "Discontinued" ||
+				rec.a === "Back Order";
+			const nextStatus = isSpecialAvail
+				? rec.a
+				: fresh[2] === 1
+					? "Sale"
+					: rec.a === "Sale"
+						? "Available"
+						: rec.a;
 			if (rec.p !== nextPrice || rec.a !== nextStatus) {
 				catalogUpdated = true;
 				return { ...rec, p: nextPrice, a: nextStatus };
